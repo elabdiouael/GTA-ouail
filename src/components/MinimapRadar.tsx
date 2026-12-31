@@ -1,13 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { HudSnapshot } from '../game/types';
+import { MAP_BOUNDS, baseMap, drawRoute, routeColor } from '../game/mapDraw';
 
 interface MinimapRadarProps {
   hud: HudSnapshot;
   onOpenMap: () => void;
 }
-
-const NS_ROADS = [-352, -264, -88, 0, 88, 176, 264];
-const EW_ROADS = [-176, -88, 0, 88, 176, 264];
 
 export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -33,7 +31,7 @@ export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
     const h = canvas.height;
     const cx = w * 0.5;
     const cy = h * 0.56;
-    const scale = 0.42;
+    const scale = hud.inVehicle ? 0.42 - Math.min(0.16, hud.speedKmh * 0.0011) : 0.62;
 
     // Ocean base background (tints subtly red/blue during active pursuit!)
     ctx.fillStyle = hud.wantedStars > 0 && hud.wantedFlashing ? '#17233b' : '#0e283b';
@@ -46,46 +44,29 @@ export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
     const toScreenX = (wx: number) => (wx - hud.playerX) * scale;
     const toScreenY = (wz: number) => (wz - hud.playerZ) * scale;
 
-    // Landmass footprint
-    ctx.fillStyle = '#252e3a';
-    ctx.fillRect(toScreenX(-470), toScreenY(-540), 795 * scale, 860 * scale);
-
-    // Northern Red Rock Ridge tint
-    ctx.fillStyle = '#473128';
-    ctx.fillRect(toScreenX(-470), toScreenY(-540), 795 * scale, 290 * scale);
-
-    // Vice Beach Golden Sand Coastline strip
-    ctx.fillStyle = '#807051';
-    ctx.fillRect(toScreenX(-160), toScreenY(280), 485 * scale, 45 * scale);
-    ctx.fillRect(toScreenX(285), toScreenY(-220), 45 * scale, 540 * scale);
-
-    // Western Atlas Channel water strip
-    ctx.fillStyle = '#0e283b';
-    ctx.fillRect(toScreenX(-214), toScreenY(-240), 44 * scale, 500 * scale);
-
-    // Grand Palais Marble Forecourt block
-    ctx.fillStyle = '#4a4339';
-    ctx.fillRect(toScreenX(-76), toScreenY(12), 64 * scale, 64 * scale);
-
-    // Airfield Runway
-    ctx.fillStyle = '#3f4856';
-    ctx.fillRect(toScreenX(-373), toScreenY(200), 42 * scale, 310 * scale);
-
-    // Road Grid (NS & EW + Observatory Mountain Highway)
-    ctx.strokeStyle = '#68778c';
-    ctx.lineWidth = Math.max(3, 16 * scale);
-    ctx.beginPath();
-    for (const rx of NS_ROADS) {
-      ctx.moveTo(toScreenX(rx), toScreenY(-254));
-      ctx.lineTo(toScreenX(rx), toScreenY(286));
+    const base = baseMap();
+    ctx.drawImage(
+      base.img,
+      toScreenX(MAP_BOUNDS.x0),
+      toScreenY(MAP_BOUNDS.z0),
+      (MAP_BOUNDS.x1 - MAP_BOUNDS.x0) * scale,
+      (MAP_BOUNDS.z1 - MAP_BOUNDS.z0) * scale
+    );
+    if (hud.gps) {
+      const at = (x: number, z: number): [number, number] => [toScreenX(x), toScreenY(z)];
+      drawRoute(ctx, hud.gps.route, hud.gps.from, hud.playerX, hud.playerZ, at, routeColor(hud.gps.custom), 4);
+      if (hud.gps.custom) {
+        const [tx, ty] = at(hud.gps.targetX, hud.gps.targetZ);
+        const d = Math.max(1, Math.hypot(tx, ty) / (Math.min(w, h) * 0.44));
+        ctx.fillStyle = routeColor(true);
+        ctx.beginPath();
+        ctx.arc(tx / d, ty / d, 5.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#0b0e14';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
     }
-    for (const rz of EW_ROADS) {
-      ctx.moveTo(toScreenX(-364), toScreenY(rz));
-      ctx.lineTo(toScreenX(276), toScreenY(rz));
-    }
-    ctx.moveTo(toScreenX(0), toScreenY(-245));
-    ctx.lineTo(toScreenX(0), toScreenY(-465));
-    ctx.stroke();
 
     // 1. Render GTA-Style Police Vision Search Cones first (underneath blips)
     for (const blip of hud.blips) {
@@ -204,6 +185,10 @@ export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
     hud.playerZ,
     hud.playerHeading,
     hud.blips,
+    hud.gps,
+    hud.inVehicle,
+    hud.speedKmh,
+    hud.cityProgress,
     hud.wantedFlashing,
     hud.wantedStars,
     hud.policeEvading,
@@ -217,6 +202,28 @@ export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
 
   return (
     <div className="pointer-events-auto flex flex-col gap-1.5 w-[212px] sm:w-[236px]">
+      {hud.gps && hud.gps.turn !== 'arrive' && (hud.inVehicle || hud.gps.custom) && (
+        <div className="flex items-center gap-2 bg-[#0b0e14]/90 px-2 py-1.5" data-testid="gps-turn">
+          <svg viewBox="0 0 24 24" className="w-7 h-7 shrink-0" fill="none" stroke={routeColor(hud.gps.custom)} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            {hud.gps.turn === 'straight' ? (
+              <path d="M12 21V4M6 10l6-6 6 6" />
+            ) : (
+              <path d="M7 21v-9h12M14 6l6 6-6 6" transform={hud.gps.turn === 'left' ? 'translate(24 0) scale(-1 1)' : undefined} />
+            )}
+          </svg>
+          <div className="min-w-0 leading-tight">
+            <div className="font-mono-hud text-sm font-bold text-white">
+              {hud.gps.turnInM > 950 ? `${(hud.gps.turnInM / 1000).toFixed(1)} km` : `${Math.round(hud.gps.turnInM / 10) * 10} m`}
+            </div>
+            <div className="text-[11px] text-slate-300 truncate">{hud.gps.street || 'Continue on the road'}</div>
+          </div>
+          <div className="ml-auto text-right text-[11px] leading-tight text-slate-300 shrink-0">
+            <div className="font-mono-hud text-white">{(hud.gps.distanceM / 1000).toFixed(1)} km</div>
+            <div>{hud.gps.etaMin} min</div>
+          </div>
+        </div>
+      )}
+
       {hud.policeEvading && (
         <div className="bg-[#0b0e14]/90 border border-sky-400/50 px-2 py-1">
           <div className="flex items-center justify-between text-[10px] font-bold tracking-wider uppercase text-sky-300 mb-0.5">
@@ -239,7 +246,7 @@ export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
           e.currentTarget.blur();
           onOpenMap();
         }}
-        aria-label="Open Solaris Bay map, mechanic delivery and fast travel"
+        aria-label="Open the GPS map, mechanic delivery and fast travel"
         className="relative overflow-hidden border-2 border-[#0b0e14] bg-[#0e283b] shadow-[0_6px_22px_rgba(0,0,0,0.65)] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
       >
         <canvas ref={canvasRef} width={236} height={140} className="block w-full h-[126px] sm:h-[140px]" />

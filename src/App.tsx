@@ -59,6 +59,8 @@ const INITIAL_HUD: HudSnapshot = {
   playerZ: 28,
   playerHeading: Math.PI,
   blips: [],
+  cityProgress: 0,
+  gps: null,
   stats: {
     topSpeedKmh: 0,
     distanceKm: 0,
@@ -100,6 +102,7 @@ export default function App() {
       autostart
     );
     engineRef.current = engine;
+    if (import.meta.env.DEV) (window as unknown as { __game: Gta7GameEngine }).__game = engine; // for automated checks
 
     return () => {
       engine.dispose();
@@ -118,7 +121,8 @@ export default function App() {
       {hud.gameState === 'title' && (
         <TitleScreen
           timeOfDay={hud.timeOfDay}
-          onStart={() => engineRef.current?.startGame()}
+          cityProgress={hud.cityProgress}
+          onStart={(where) => engineRef.current?.startGame(where)}
           onSelectTimeOfDay={(tod) => engineRef.current?.setTimeOfDay(tod)}
         />
       )}
@@ -157,6 +161,7 @@ export default function App() {
           onRespawn={() => engineRef.current?.respawnPlayer()}
           onReturnTitle={() => engineRef.current?.returnToTitle()}
           onTeleport={(districtId) => engineRef.current?.teleportToDistrict(districtId)}
+          onSetWaypoint={(p) => engineRef.current?.setWaypoint(p)}
           onStartMission={(idx) => engineRef.current?.startMissionByIndex(idx)}
           onSelectTimeOfDay={(tod) => engineRef.current?.setTimeOfDay(tod)}
           onDeliverVehicle={(specId) => engineRef.current?.deliverVehicle(specId)}

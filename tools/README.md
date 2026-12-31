@@ -1,0 +1,18 @@
+# Asset pipelines
+
+The game ships the finished files in `public/`; these scripts are only needed to rebuild them.
+They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `pyarrow`, `requests`, `Pillow`, plus Node with `@gltf-transform/*`, `draco3dgltf` and `sharp`.
+
+| What | Script | Output |
+|---|---|---|
+| Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
+| Oujda: streets, blocks, landmarks, facades, Blender bake | `oujda/build.sh <python> <work dir> <node dir>` | `public/world/oujda/` |
+| People (19 characters, shared animation clips) | `characters/build_characters.py <makehuman data> <mocap dir> <out>` | `public/models/people/` |
+| Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
+
+`n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places.
+The bridge between Solaris and Oujda, the coast, shop signs and building facades are invented; street layout, street names, building footprints and landmark positions come from the map data.
+
+URL switches: `?autostart=1`, `?city=solaris`, `?quality=low|high`.
+
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts`

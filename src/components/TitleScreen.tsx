@@ -1,8 +1,11 @@
+import { useState } from 'react';
 import { TimeOfDay } from '../game/types';
 
 interface TitleScreenProps {
   timeOfDay: TimeOfDay;
-  onStart: () => void;
+  /** Oujda download: 0..1, 1 = ready, -1 = failed */
+  cityProgress: number;
+  onStart: (where: 'oujda' | 'solaris') => void;
   onSelectTimeOfDay: (tod: TimeOfDay) => void;
 }
 
@@ -13,7 +16,9 @@ const TIME_PRESETS: { id: TimeOfDay; label: string }[] = [
   { id: 'night', label: 'Midnight' },
 ];
 
-export function TitleScreen({ timeOfDay, onStart, onSelectTimeOfDay }: TitleScreenProps) {
+export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDay }: TitleScreenProps) {
+  const [waiting, setWaiting] = useState(false);
+  const loading = cityProgress >= 0 && cityProgress < 1;
   return (
     <div className="fixed inset-0 z-20 pointer-events-none flex flex-col justify-between">
       {/* Measured left-third contrast scrim preserving 65%+ bright open 3D world flyover */}
@@ -28,7 +33,7 @@ export function TitleScreen({ timeOfDay, onStart, onSelectTimeOfDay }: TitleScre
       {/* Top-Left Minimal World Signature */}
       <div className="relative z-10 px-8 pt-8 sm:px-14 sm:pt-12 flex items-center justify-between">
         <div className="text-xs font-medium tracking-[0.22em] text-amber-300/90 uppercase hud-text-stroke">
-          Solaris Bay Open World · 7 Districts
+          Oujda + Solaris Bay Open World · 20 Districts
         </div>
       </div>
 
@@ -103,8 +108,23 @@ export function TitleScreen({ timeOfDay, onStart, onSelectTimeOfDay }: TitleScre
           <button
             type="button"
             data-start="true"
-            onClick={onStart}
-            className="px-9 py-3.5 bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-[#0b0e14] font-display text-2xl font-extrabold tracking-[0.12em] uppercase transition-colors duration-150 cursor-pointer shadow-[0_8px_28px_rgba(245,158,11,0.38)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
+            disabled={cityProgress < 0}
+            onClick={() => {
+              setWaiting(true);
+              onStart('oujda');
+            }}
+            className="relative overflow-hidden px-9 py-3.5 bg-amber-500 hover:bg-amber-400 active:bg-amber-600 disabled:opacity-50 text-[#0b0e14] font-display text-2xl font-extrabold tracking-[0.12em] uppercase transition-colors duration-150 cursor-pointer shadow-[0_8px_28px_rgba(245,158,11,0.38)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
+          >
+            {loading && waiting ? `Loading Oujda ${Math.round(cityProgress * 100)}%` : cityProgress < 0 ? 'Oujda unavailable' : 'Enter Oujda'}
+            {loading && (
+              <span className="absolute left-0 bottom-0 h-1 bg-[#0b0e14]/70 transition-all" style={{ width: `${cityProgress * 100}%` }} />
+            )}
+          </button>
+          <button
+            type="button"
+            data-start-solaris="true"
+            onClick={() => onStart('solaris')}
+            className="px-6 py-3.5 bg-[#0b0e14]/85 hover:bg-white/15 border border-white/25 text-white font-display text-2xl font-bold tracking-[0.1em] uppercase transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
           >
             Enter Solaris
           </button>
@@ -135,7 +155,8 @@ export function TitleScreen({ timeOfDay, onStart, onSelectTimeOfDay }: TitleScre
       {/* Bottom Safe-Margin Single Flat Control Hint Line */}
       <footer className="relative z-10 px-8 pb-6 sm:px-14 sm:pb-8 flex items-center justify-between text-xs text-slate-200/85 hud-text-stroke">
         <div className="truncate">
-          WASD 8-Way Move · Shift Sprint/Nitro · Ctrl Crouch · C Slide/Roll · Space Hood Vault/Drift · 1-4 Arsenal · H Horn/Siren · B Customs · P Mechanic
+          {/* map data licence */}
+          © OpenStreetMap contributors, Overture Maps · WASD 8-Way Move · Shift Sprint/Nitro · Ctrl Crouch · C Slide/Roll · Space Hood Vault/Drift · 1-4 Arsenal · H Horn/Siren · B Customs · P Mechanic
         </div>
       </footer>
     </div>

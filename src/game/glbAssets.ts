@@ -56,7 +56,7 @@ function getGltfLoader(): GLTFLoader {
   if (sharedLoader) return sharedLoader;
   const loader = new GLTFLoader();
   const draco = new DRACOLoader();
-  draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
+  draco.setDecoderPath('/draco/');
   loader.setDRACOLoader(draco);
   sharedLoader = loader;
   return loader;

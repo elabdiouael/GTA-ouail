@@ -29,13 +29,11 @@ import {
   CUSTOMS_GARAGES,
   DELIVERABLE_VEHICLES,
   DISTRICTS,
-  EW_ROAD_COORDS,
   MISSIONS,
-  NS_ROAD_COORDS,
+  OUJDA_SPAWN,
   PLAYER_SPAWN,
   STUNT_RAMPS,
   WATER_LEVEL,
-  WORLD_HALF,
   generateWorldLayout,
   getDistrictAt,
   groundHeightAt,
@@ -46,7 +44,7 @@ import {
   computeCarjackOutcome,
   computeHumanoidPose,
   computePolicePursuitSteering,
-  resolveCircleAABB,
+  CircleCollisionResult,
   resolveShotHitbox,
   resolveVehicleOBBCollision,
   shouldPoliceExitVehicle,
@@ -55,14 +53,16 @@ import {
   stepWantedSystem,
 } from './physics';
 import { createProceduralTextures } from './textures';
-import {
-  HumanoidHairStyle,
-  HumanoidOutfitStyle,
-  HumanoidRig,
-  VehicleTransitionPhase,
-  createHumanoidRig,
-} from './humanoidRig';
-import { VehicleRig, createVehicleRig } from './vehicleModels';
+import { Activity, HumanoidRig, VehicleTransitionPhase, createHumanoidRig, preloadPeople } from './peopleRig';
+import { VEHICLE_SPECS, VehicleRig, createVehicleRig, preloadVehicles, setHeadlightBeams } from './vehicleModels';
+import { RoadGraph, Route } from './oujda/roadGraph';
+import { loadOujdaWorld, onBridge, oujda, setOujda } from './oujda/oujdaWorld';
+import { OujdaCity } from './oujda/oujdaCity';
+import { SolarisRoads, Track, addSolarisRoads, advanceTrack, cornerSpeed, pickNext, trackAt, trackPoint, turnAngle } from './cityLife';
+import { GpsNavigator } from './gps';
+import { RouteGuide } from './routeGuide';
+import { ParkedCar, ParkedCars } from './parkedCars';
+import { clearFraction, collideCar, collideWorld, limitX, limitZ } from './worldCollision';
 import { buildOpenWorld } from './worldBuilder';
 import { SoundEngine } from './audio';
 
@@ -104,9 +104,18 @@ interface VehicleEntity {
   driverRig: HumanoidRig | null;
   passengerRig: HumanoidRig | null;
   policeRole: 'pursuer' | 'flanker' | 'interceptor' | 'roadblock';
-  aiTargetHeading: number;
-  aiTurnCooldown: number;
   aiTurnDir: -1 | 0 | 1;
+  wheelR: number;
+  /** road the driver is following */
+  track: Track | null;
+  /** recycled around the player */
+  pooled: boolean;
+  blockedTime: number;
+  /** seconds left of driving around an obstacle or pushing out of a jam */
+  detour: number;
+  route: Route | null;
+  routeTimer: number;
+  parkedCar: ParkedCar | null;
   crashCooldown: number;
   stunTimer: number;
   smokeTimer: number;
@@ -152,6 +161,14 @@ interface PedEntity {
   fireCooldown: number;
   strafeSign: number;
   laserLine?: THREE.Line;
+  /** sidewalk being followed; `side` is metres right of the centre line */
+  track: Track | null;
+  side: number;
+  stayTimer: number;
+  stuckTime: number;
+  handsUpTimer: number;
+  cowerTimer: number;
+  baseActivity: Activity;
 }
 
 interface ParticleSlot {
@@ -199,6 +216,10 @@ const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3();
+
+const _gp = { x: 0, z: 0, dx: 0, dz: 0 };
+const _gp2 = { x: 0, z: 0, dx: 0, dz: 0 };
+const NEUTRAL_POSE = computeHumanoidPose({ locomotion: 'idle', stridePhase: 0, speedNorm: 0, turnRate: 0, breathTime: 0, aiming: false, recoil: 0, meleeProgress: 0, rollProgress: 0, landCompression: 0, verticalVelocity: 0 });
 
 function lerpAngle(from: number, to: number, t: number): number {
   let diff = to - from;
@@ -310,6 +331,17 @@ export class Gta7GameEngine {
   private textures: ReturnType<typeof createProceduralTextures>;
   private vehicles: VehicleEntity[] = [];
   private peds: PedEntity[] = [];
+  private roads = new RoadGraph();
+  private solarisRoads: SolarisRoads = addSolarisRoads(this.roads);
+  private city: OujdaCity | null = null;
+  private parked: ParkedCars | null = null;
+  private cityProgress = 0;
+  private startWhenReady = false;
+  private gps = new GpsNavigator();
+  private guide = new RouteGuide();
+  private sunOffset = new THREE.Vector3(160, 145, 95);
+  private poolTimer = 0;
+  private aimedPedTimer = 0;
   private policeHeli: VehicleEntity | null = null;
   private pickups: PickupEntity[] = [];
 
@@ -373,6 +405,8 @@ export class Gta7GameEngine {
     this.loadSavedProgress();
 
     this.isSoftwareGl = (() => {
+      const forced = new URLSearchParams(window.location.search).get('quality'); // ?quality=high | low
+      if (forced === 'high' || forced === 'low') return forced === 'low';
       const probe = document.createElement('canvas').getContext('webgl2');
       if (!probe) return true;
       const ext = probe.getExtension('WEBGL_debug_renderer_info');
@@ -411,6 +445,8 @@ export class Gta7GameEngine {
     this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl);
     this.world.applyGraphicsSettings(this.graphics);
     applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.isSoftwareGl);
+    this.sunOffset.copy(this.world.sunLight.position);
+    this.scene.add(this.world.waterMesh, this.guide.mesh);
 
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
@@ -435,21 +471,7 @@ export class Gta7GameEngine {
     syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
 
     this.playerRig = createHumanoidRig(
-      {
-        jacketColor: 0x182232,
-        shirtColor: 0xf8fafc,
-        pantsColor: 0x222b38,
-        skinColor: 0xdba782,
-        hairColor: 0x1c1917,
-        shoeColor: 0xf59e0b,
-        accentColor: 0xfbbf24,
-        outfitStyle: 'bomber',
-        hairStyle: 'quiff',
-        hasBeard: true,
-        hasChain: true,
-        hasSunglasses: true,
-        isProtagonist: true,
-      },
+      { isProtagonist: true },
       this.textures.contactShadowMap,
       !this.isSoftwareGl
     );
@@ -561,15 +583,81 @@ export class Gta7GameEngine {
     window.addEventListener('blur', this.onBlurBound);
     window.addEventListener('resize', this.onResizeBound);
 
-    if (autostart) {
-      this.startGame();
-    } else {
-      document.body.dataset.state = 'title';
-      this.emitHud();
-    }
+    document.body.dataset.state = 'title';
+    void preloadVehicles(Object.keys(VEHICLE_SPECS) as VehicleBrand[]);
+    void preloadPeople([]);
+    setHeadlightBeams(0);
+    void this.loadCity();
+    this.managePopulation(0, true);
+    if (autostart) this.startGame(new URLSearchParams(window.location.search).get('city') === 'solaris' ? 'solaris' : 'oujda');
+    else this.emitHud();
 
     this.lastTime = performance.now();
     this.tick();
+  }
+
+  /** Streams Oujda in behind the title screen and joins its streets to Solaris over the bridge. */
+  private async loadCity() {
+    const report = (f: number) => { this.cityProgress = f; if (this.gameState === 'title') this.emitHud(); };
+    try {
+      const world = await loadOujdaWorld(); report(0.2);
+      if (this.disposed) return;
+      const city = await OujdaCity.load(world, this.renderer, this.isSoftwareGl, (f) => report(0.2 + 0.65 * f));
+      const parked = await ParkedCars.load(world, city, this.isSoftwareGl); report(0.92);
+      if (this.disposed) { city.dispose(); return; }
+      const roads = addSolarisRoads(world.graph);
+      world.graph.addEdge(roads.south, world.bridgeNode, [0, 288], { width: 14, speed: 17, name: 'Route de Saïdia', big: true });
+      for (const t of [...this.vehicles, ...this.peds].map((q) => q.track)) if (t) { t.d += roads.firstEdge * 2; if (t.next >= 0) t.next += roads.firstEdge * 2; }
+      this.roads = world.graph; this.solarisRoads = roads; this.city = city; this.parked = parked;
+      setOujda(world);
+      for (const m of MISSIONS) for (const c of m.checkpoints) { const n = c.z > 600 ? world.graph.nearest(c.x, c.z, 300) : null; if (n) { c.x = n.x; c.z = n.z; } }
+      this.showroom();
+      this.setTimeOfDay(this.timeOfDay);
+      this.scene.add(city.group);
+      report(1);
+      if (this.gameState === 'title') { this.px = OUJDA_SPAWN.x; this.pz = OUJDA_SPAWN.z; this.py = groundHeightAt(this.px, this.pz); this.managePopulation(0, true); }
+      if (this.startWhenReady) this.startGame('oujda');
+    } catch (e) {
+      console.warn('Oujda could not be loaded', e);
+      report(-1);
+      if (this.startWhenReady) this.startGame('solaris');
+    }
+  }
+
+  /** A few special machines waiting around Place du 16 Aout, plus a helicopter on the nearest open ground. */
+  private showroom() {
+    const { x, z } = OUJDA_SPAWN;
+    for (const [brand, color] of [['lamborghini', 0xf08a10], ['ferrari', 0xd9141e], ['g63', 0x15171b], ['bugatti', 0x0e54c4], ['scooter', 0xa01818], ['porsche', 0x2f7a3c]] as [VehicleBrand, number][]) {
+      const c = this.parked!.nearest(x, z, 170); if (!c) break;
+      this.parked!.setTaken(c, true);
+      const v = this.addVehicle({ id: `special_${brand}`, brand, color, x: c.x, z: c.z, heading: c.yaw }); this.vehicles.push(v);
+    }
+    for (let r = 20; r < 420; r += 9) for (let a = 0; a < 6.28; a += 0.35) {
+      const hx = x + Math.cos(a) * r, hz = z + Math.sin(a) * r;
+      if (oujda!.surfaceAt(hx, hz) === 'road' || oujda!.solids.heightAt(hx, hz) > 0) continue;
+      let clear = true;
+      for (let k = 0; k < 12 && clear; k++) { const qx = hx + Math.cos(k * 0.5236) * 8, qz = hz + Math.sin(k * 0.5236) * 8; if (oujda!.solids.heightAt(qx, qz) > 0 || oujda!.surfaceAt(qx, qz) === 'road') clear = false; }
+      if (clear && !oujda!.file.trees.some((t) => Math.hypot(t[0] - hx, t[1] - hz) < 8)) { this.vehicles.push(this.addVehicle({ id: 'oujda_heli', brand: 'h160_heli', x: hx, z: hz, heading: 0 })); return; }
+    }
+  }
+
+  // ------------------------------------------------------------------ GPS
+  /** Sends the GPS to a point picked on the map; the same call with null returns to the mission. */
+  public setWaypoint(p: { x: number; z: number } | null) {
+    if (p) { this.gps.clear(); this.gps.setTarget(p.x, p.z, true); this.sound.playChime('checkpoint'); }
+    else this.gps.clear();
+    this.updateGps(5); this.emitHud();
+  }
+
+  private updateGps(dt: number) {
+    const x = this.activeVehicle ? this.activeVehicle.x : this.px, z = this.activeVehicle ? this.activeVehicle.z : this.pz, t = this.gps.target;
+    if (t?.custom) {
+      if (Math.hypot(t.x - x, t.z - z) < 16) { this.gps.clear(); this.showBanner('WSELTI', 'Destination reached', 'cyan', 2.2); this.sound.playChime('pickup'); }
+    } else {
+      const cp = this.activeMission?.checkpoints[this.checkpointIndex];
+      if (cp) this.gps.setTarget(cp.x, cp.z, false); else this.gps.clear();
+    }
+    this.gps.update(this.roads, x, z, dt);
   }
 
   private loadSavedProgress() {
@@ -651,34 +739,19 @@ export class Gta7GameEngine {
     slot.mesh.visible = true;
   }
 
-  private createLawOfficerRig(isSwat: boolean, skinHex: number): HumanoidRig {
-    const rig = createHumanoidRig(
-      {
-        jacketColor: isSwat ? 0x111622 : 0x0f172a,
-        shirtColor: isSwat ? 0x1e293b : 0x1e3a8a,
-        pantsColor: isSwat ? 0x111622 : 0x0f172a,
-        skinColor: skinHex,
-        hairColor: 0x111827,
-        shoeColor: 0x0b0e14,
-        isPolice: true,
-        isSwat,
-      },
-      this.textures.contactShadowMap,
-      false
-    );
-    return rig;
+  private createLawOfficerRig(isSwat: boolean, seed: number): HumanoidRig {
+    return createHumanoidRig({ isPolice: true, isSwat, seed }, this.textures.contactShadowMap, false);
   }
 
   private populatePoliceOccupants(v: VehicleEntity) {
-    const skins = [0xe8b896, 0xc68b67, 0xf2c9ac, 0x8d5a3b];
     if (!v.driverRig) {
-      v.driverRig = this.createLawOfficerRig(v.isSwat, skins[0]);
+      v.driverRig = this.createLawOfficerRig(v.isSwat, Math.floor(Math.random() * 1000));
       v.driverRig.setSeatedPose(0);
       v.rig.driverSeat.add(v.driverRig.root);
     }
     if (!v.passengerRig) {
-      v.passengerRig = this.createLawOfficerRig(v.isSwat, skins[1]);
-      v.passengerRig.setSeatedPose(0);
+      v.passengerRig = this.createLawOfficerRig(v.isSwat, Math.floor(Math.random() * 1000));
+      v.passengerRig.setSeatedPose(0, false);
       v.rig.passengerSeat.add(v.passengerRig.root);
     }
     v.hasDriver = true;
@@ -687,328 +760,89 @@ export class Gta7GameEngine {
     v.destroyed = false;
   }
 
-  private spawnVehicles() {
-    const civJackets = [0xc2410c, 0x0f766e, 0x1d4ed8, 0xb45309, 0x334155, 0xbe185d];
-    const skins = [0xe8b896, 0xc68b67, 0xf2c9ac, 0x8d5a3b];
-    let trafficIdx = 0;
-
-    for (const v of this.layout.vehicles) {
-      const rig = createVehicleRig(v.brand, v.colorHex, this.textures, !this.isSoftwareGl);
-      const gy = groundHeightAt(v.x, v.z);
-      rig.root.position.set(v.x, gy, v.z);
-      rig.root.rotation.y = v.heading;
-      this.scene.add(rig.root);
-
-      const isTraffic = v.id.startsWith('traffic_');
-      const isSwat = v.kind === 'swat';
-      const isPolice = v.kind === 'police' || isSwat;
-      const initSpeed = isTraffic || isPolice ? 11.5 : 0;
-      const halfW =
-        v.kind === 'helicopter'
-          ? 1.4
-          : v.kind === 'taxi'
-          ? 0.94
-          : v.kind === 'swat'
-          ? 1.14
-          : v.kind === 'hypercar' || v.kind === 'suv'
-          ? 1.08
-          : 1.03;
-      const halfL =
-        v.kind === 'helicopter'
-          ? 3.5
-          : v.kind === 'taxi'
-          ? 2.02
-          : v.kind === 'swat'
-          ? 2.5
-          : v.kind === 'police'
-          ? 2.44
-          : 2.41;
-      const mass =
-        v.kind === 'helicopter'
-          ? 3200
-          : v.kind === 'swat'
-          ? 3350
-          : v.kind === 'suv'
-          ? 2650
-          : v.kind === 'police'
-          ? 2100
-          : v.kind === 'taxi'
-          ? 1350
-          : v.kind === 'hypercar'
-          ? 1650
-          : 1780;
-
-      let driverRig: HumanoidRig | null = null;
-      let passengerRig: HumanoidRig | null = null;
-      let hasDriver = false;
-      let occupantsInCar = 0;
-
-      if (isPolice) {
-        driverRig = this.createLawOfficerRig(isSwat, skins[trafficIdx % skins.length]);
-        driverRig.setSeatedPose(0);
-        rig.driverSeat.add(driverRig.root);
-
-        passengerRig = this.createLawOfficerRig(isSwat, skins[(trafficIdx + 1) % skins.length]);
-        passengerRig.setSeatedPose(0);
-        rig.passengerSeat.add(passengerRig.root);
-        hasDriver = true;
-        occupantsInCar = 2;
-        trafficIdx++;
-      } else if (isTraffic) {
-        driverRig = createHumanoidRig(
-          {
-            jacketColor: v.kind === 'taxi' ? 0x1e293b : civJackets[trafficIdx % civJackets.length],
-            shirtColor: 0xf1f5f9,
-            pantsColor: 0x1e293b,
-            skinColor: skins[trafficIdx % skins.length],
-            hairColor: trafficIdx % 2 === 0 ? 0x111827 : 0x451a03,
-            shoeColor: 0xe2e8f0,
-            hairStyle: v.kind === 'taxi' ? 'cap' : 'fade',
-          },
-          this.textures.contactShadowMap,
-          false
-        );
-        driverRig.setSeatedPose(0);
-        rig.driverSeat.add(driverRig.root);
-        hasDriver = true;
-        occupantsInCar = 1;
-        trafficIdx++;
-      }
-
-      const roleOrder: Array<'pursuer' | 'flanker' | 'interceptor'> = ['pursuer', 'flanker', 'interceptor'];
-      const policeRole = isSwat ? 'interceptor' : roleOrder[trafficIdx % roleOrder.length];
-
-      this.vehicles.push({
-        id: v.id,
-        name: v.name,
-        kind: v.kind,
-        brand: v.brand,
-        rig,
-        x: v.x,
-        y: gy,
-        z: v.z,
-        vx: Math.sin(v.heading) * initSpeed,
-        vy: 0,
-        vz: Math.cos(v.heading) * initSpeed,
-        heading: v.heading,
-        angularVel: 0,
-        speed: initSpeed,
-        steerAngle: 0,
-        wheelSpin: 0,
-        bodyPitch: 0,
-        bodyRoll: 0,
-        rotorRpm: 0,
-        gear: 1,
-        rpmRatio: 0.25,
-        halfW,
-        halfL,
-        mass,
-        maxSpeed: v.maxSpeed,
-        accel: v.accel,
-        handling: v.handling,
-        health: 100,
-        destroyed: false,
-        isTraffic,
-        isPolice,
-        isSwat,
-        hasDriver,
-        occupantsInCar,
-        driverRig,
-        passengerRig,
-        policeRole,
-        aiTargetHeading: v.heading,
-        aiTurnCooldown: 0,
-        aiTurnDir: 0,
-        crashCooldown: 0,
-        stunTimer: 0,
-        smokeTimer: 0,
-        grounded: true,
-      });
-    }
-  }
-
-  private spawnPoliceHelicopter() {
-    const rig = createVehicleRig('police_heli', 0x0f172a, this.textures, false);
-    rig.root.position.set(0, 260, -500);
-    rig.root.visible = false;
-    this.scene.add(rig.root);
-
-    this.policeHeli = {
-      id: 'scpd_air_one',
-      name: 'SC-PD Air One Chopper',
-      kind: 'helicopter',
-      brand: 'police_heli',
-      rig,
-      x: 0,
-      y: 260,
-      z: -500,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      heading: 0,
-      angularVel: 0,
-      speed: 0,
-      steerAngle: 0,
-      wheelSpin: 0,
-      bodyPitch: 0,
-      bodyRoll: 0,
-      rotorRpm: 1,
-      gear: 1,
-      rpmRatio: 0.8,
-      halfW: 1.5,
-      halfL: 3.5,
-      mass: 3200,
-      maxSpeed: 65,
-      accel: 24,
-      handling: 2.5,
-      health: 100,
-      destroyed: false,
-      isTraffic: false,
-      isPolice: true,
-      isSwat: false,
-      hasDriver: true,
-      occupantsInCar: 2,
-      driverRig: null,
-      passengerRig: null,
-      policeRole: 'pursuer',
-      aiTargetHeading: 0,
-      aiTurnCooldown: 0,
-      aiTurnDir: 0,
-      crashCooldown: 1.5,
-      stunTimer: 0,
-      smokeTimer: 0,
-      grounded: false,
+  /** Every vehicle in the game is created here; size, mass and wheel radius come from its model. */
+  private addVehicle(o: { id: string; brand: VehicleBrand; x: number; z: number; heading: number; color?: number; name?: string; maxSpeed?: number; accel?: number; handling?: number; traffic?: boolean; pooled?: boolean; shadow?: boolean }): VehicleEntity {
+    const spec = VEHICLE_SPECS[o.brand], y = groundHeightAt(o.x, o.z), isSwat = spec.kind === 'swat', isPolice = isSwat || spec.kind === 'police';
+    const color = isPolice ? spec.colors[0] : o.color ?? spec.colors[Math.floor(Math.random() * spec.colors.length)];
+    const rig = createVehicleRig(o.brand, color, this.textures, o.shadow !== false && !this.isSoftwareGl);
+    rig.root.position.set(o.x, y, o.z); rig.root.rotation.y = o.heading; this.scene.add(rig.root);
+    for (const b of rig.headlightBeams) b.visible = this.graphics.volumetricLight;
+    return {
+      id: o.id, name: o.name ?? spec.name, kind: spec.kind, brand: o.brand, rig, x: o.x, y, z: o.z, vx: 0, vy: 0, vz: 0,
+      heading: o.heading, angularVel: 0, speed: 0, steerAngle: 0, wheelSpin: 0, bodyPitch: 0, bodyRoll: 0, rotorRpm: 0, gear: 1, rpmRatio: 0.22,
+      halfW: spec.halfW, halfL: spec.halfL, mass: spec.mass, maxSpeed: o.maxSpeed ?? spec.maxSpeed, accel: o.accel ?? spec.accel, handling: o.handling ?? spec.handling,
+      health: 100, destroyed: false, isTraffic: !!o.traffic, isPolice, isSwat, hasDriver: false, occupantsInCar: 0, driverRig: null, passengerRig: null, policeRole: 'pursuer',
+      aiTurnDir: 0, wheelR: spec.wheel || 0.38, track: null, pooled: !!o.pooled, blockedTime: 0, detour: 0, route: null, routeTimer: 0, parkedCar: null,
+      crashCooldown: 0, stunTimer: 0, smokeTimer: 0, grounded: true,
     };
   }
 
-  private spawnPedestrians() {
-    const jacketColors = [
-      0xc2410c, 0x0f766e, 0x1d4ed8, 0xb45309, 0x1e293b, 0xbe185d, 0x15803d, 0x334155, 0xd97706, 0x0369a1,
-    ];
-    const skinColors = [0xe8b896, 0xc68b67, 0xf2c9ac, 0x8d5a3b];
-    const hairStyles: HumanoidHairStyle[] = ['quiff', 'fade', 'afro', 'ponytail', 'cap', 'fade'];
-    const outfitStyles: HumanoidOutfitStyle[] = ['hoodie', 'suit', 'sport', 'bomber', 'hoodie', 'suit'];
+  private removeVehicle(v: VehicleEntity) {
+    v.driverRig?.dispose(); v.passengerRig?.dispose(); v.rig.dispose();
+    const i = this.vehicles.indexOf(v); if (i >= 0) this.vehicles.splice(i, 1);
+  }
 
-    const sidewalkSpots = [
-      { x: -11.2, z: -20 },
-      { x: 11.2, z: -45 },
-      { x: -11.2, z: 60 },
-      { x: 11.2, z: 105 },
-      { x: 11.2, z: 18 },
-      { x: 76.8, z: -15 },
-      { x: 99.2, z: 50 },
-      { x: 76.8, z: 115 },
-      { x: -76.8, z: -30 },
-      { x: -99.2, z: 70 },
-      { x: 164.8, z: -25 },
-      { x: 187.2, z: 40 },
-      { x: 164.8, z: 110 },
-      { x: 45, z: 252.5 },
-      { x: 120, z: 275.5 },
-      { x: 195, z: 275.5 },
-      { x: -35, z: 32 },
-      { x: -55, z: 52 },
-      { x: -24, z: 62 },
-      { x: 252.8, z: 35 },
-      { x: -252.8, z: -25 },
-      { x: 35, z: -76.8 },
-    ];
+  private seatDriver(v: VehicleEntity) {
+    if (!v.driverRig) {
+      v.driverRig = createHumanoidRig({}, this.textures.contactShadowMap, false);
+      v.driverRig.setSeatedPose(0); v.rig.driverSeat.add(v.driverRig.root);
+    }
+    v.hasDriver = true; v.occupantsInCar = 1;
+  }
 
-    sidewalkSpots.forEach((spot, idx) => {
-      const outfit = spot.x < -15 && spot.x > -65 && spot.z > 20 && spot.z < 68 ? 'suit' : outfitStyles[idx % outfitStyles.length];
-      const rig = createHumanoidRig(
-        {
-          jacketColor: jacketColors[idx % jacketColors.length],
-          shirtColor: idx % 3 === 0 ? 0xfef3c7 : 0xf1f5f9,
-          pantsColor: idx % 2 === 0 ? 0x1e293b : 0x334155,
-          skinColor: skinColors[idx % skinColors.length],
-          hairColor: idx % 3 === 0 ? 0x451a03 : 0x111827,
-          shoeColor: idx % 4 === 0 ? 0xf59e0b : 0xe2e8f0,
-          hairStyle: hairStyles[idx % hairStyles.length],
-          outfitStyle: outfit,
-          hasSunglasses: spot.z > 240 || idx % 4 === 0,
-          hasBeard: idx % 3 === 1,
-          hasChain: outfit === 'hoodie' && idx % 2 === 0,
-          hasBackpack: idx % 5 === 0,
-          heightScale: 0.94 + (idx % 5) * 0.03,
-        },
-        this.textures.contactShadowMap,
-        false
-      );
-      const gy = groundHeightAt(spot.x, spot.z);
-      rig.root.position.set(spot.x, gy, spot.z);
-      this.scene.add(rig.root);
-
-      this.peds.push({
-        id: `ped_${idx}`,
-        rig,
-        x: spot.x,
-        y: gy,
-        z: spot.z,
-        heading: idx % 2 === 0 ? 0 : Math.PI,
-        speed: 1.75 + (idx % 4) * 0.22,
-        stridePhase: idx * 1.1,
-        isPolice: false,
-        isSwat: false,
-        fleeing: false,
-        hp: 100,
-        maxHp: 100,
-        koTimer: 0,
-        knockdownProgress: 0,
-        telegraphTimer: 0,
-        fireCooldown: 0,
-        strafeSign: idx % 2 === 0 ? 1 : -1,
-      });
+  private spawnVehicles() {
+    const roles: Array<'pursuer' | 'flanker' | 'interceptor'> = ['pursuer', 'flanker', 'interceptor'];
+    this.layout.vehicles.forEach((l, i) => {
+      const v = this.addVehicle({ id: l.id, brand: l.brand, x: l.x, z: l.z, heading: l.heading, color: l.colorHex, name: l.name, maxSpeed: l.maxSpeed, accel: l.accel, handling: l.handling });
+      if (v.isPolice) { this.populatePoliceOccupants(v); v.policeRole = v.isSwat ? 'interceptor' : roles[i % 3]; v.pooled = v.id === 'police_patrol_1' || v.id === 'police_patrol_2'; }
+      this.vehicles.push(v);
     });
-
-    const officerSpots = [
-      { x: -88, z: -72 },
-      { x: 88, z: -72 },
-      { x: 164.8, z: 12 },
-    ];
-    officerSpots.forEach((sp, i) => {
-      const rig = this.createLawOfficerRig(false, skinColors[i % skinColors.length]);
-      rig.setWeapon('pistol');
-      rig.root.position.set(sp.x, 0, sp.z);
-      this.scene.add(rig.root);
-
-      const lGeo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(),
-        new THREE.Vector3(0, 0, 1),
-      ]);
-      const laserLine = new THREE.Line(
-        lGeo,
-        new THREE.LineBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.85 })
-      );
-      laserLine.visible = false;
-      this.scene.add(laserLine);
-
-      this.peds.push({
-        id: `officer_${i}`,
-        rig,
-        x: sp.x,
-        y: 0,
-        z: sp.z,
-        heading: i % 2 === 0 ? 0 : Math.PI,
-        speed: 4.6,
-        stridePhase: i * 0.9,
-        isPolice: true,
-        isSwat: false,
-        fleeing: false,
-        hp: 100,
-        maxHp: 100,
-        koTimer: 0,
-        knockdownProgress: 0,
-        telegraphTimer: 0,
-        fireCooldown: 1.4,
-        strafeSign: i % 2 === 0 ? 1 : -1,
-        laserLine,
-      });
+    // everyday traffic: a pool of very different vehicles that is recycled around the player
+    const mix: VehicleBrand[] = ['petit_taxi', 'hatch', 'sedan', 'scooter', 'grand_taxi', 'petit_taxi', 'van', 'hatch', 'g63', 'sedan', 'bus', 'petit_taxi', 'triporteur', 'hatch', 'pickup', 'grand_taxi', 'sedan', 'minibus', 'petit_taxi', 'scooter', 'truck', 'hatch', 'grand_taxi', 'petit_taxi', 'sedan', 'porsche', 'scooter', 'van', 'hatch', 'g63', 'triporteur', 'petit_taxi'];
+    mix.slice(0, this.isSoftwareGl ? 14 : mix.length).forEach((brand, i) => {
+      const v = this.addVehicle({ id: `traffic_${i}`, brand, x: 0, z: -600 - i * 8, heading: 0, traffic: true, pooled: true });
+      this.seatDriver(v); this.vehicles.push(v);
     });
   }
 
-  public startGame() {
+  private spawnPoliceHelicopter() {
+    const v = this.addVehicle({ id: 'scpd_air_one', name: 'SC-PD Air One Chopper', brand: 'police_heli', x: 0, z: -500, heading: 0, shadow: false });
+    v.y = 260; v.rotorRpm = 1; v.isPolice = true; v.hasDriver = true; v.occupantsInCar = 2; v.crashCooldown = 1.5; v.grounded = false;
+    v.rig.root.visible = false;
+    this.policeHeli = v;
+  }
+
+  private addPed(rig: HumanoidRig, id: string, x: number, z: number, heading: number, o: { police?: boolean; swat?: boolean; fleeing?: boolean } = {}): PedEntity {
+    const y = groundHeightAt(x, z), hp = o.swat ? 150 : 100;
+    rig.root.position.set(x, y, z); rig.root.rotation.set(0, heading, 0); this.scene.add(rig.root);
+    let laserLine: THREE.Line | undefined;
+    if (o.police) {
+      laserLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]), new THREE.LineBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.85 }));
+      laserLine.visible = false; laserLine.frustumCulled = false; this.scene.add(laserLine);
+    }
+    const ped: PedEntity = {
+      id, rig, x, y, z, heading, speed: 1.15 + Math.random() * 0.5, stridePhase: Math.random() * 6, isPolice: !!o.police, isSwat: !!o.swat, fleeing: !!o.fleeing, hp, maxHp: hp,
+      koTimer: 0, knockdownProgress: 0, telegraphTimer: 0, fireCooldown: o.swat ? 0.85 : 1.2, strafeSign: this.peds.length % 2 ? -1 : 1, laserLine,
+      track: null, side: 0, stayTimer: 0, stuckTime: 0, handsUpTimer: 0, cowerTimer: 0, baseActivity: 'none',
+    };
+    this.peds.push(ped);
+    return ped;
+  }
+
+  private spawnPedestrians() {
+    const n = this.isSoftwareGl ? 14 : 38;
+    for (let i = 0; i < n; i++) this.addPed(createHumanoidRig({}, this.textures.contactShadowMap, !this.isSoftwareGl && i < 20), `ped_${i}`, 0, -700, 0);
+    for (let i = 0; i < 3; i++) { const rig = this.createLawOfficerRig(false, i); rig.setWeapon('pistol'); this.addPed(rig, `officer_${i}`, 0, -700, 0, { police: true }); }
+  }
+
+  /** 'oujda' waits for the city when it is still downloading. */
+  public startGame(where: 'oujda' | 'solaris' = 'oujda') {
     this.sound.unlock();
+    if (where === 'oujda' && !oujda) {
+      if (this.cityProgress >= 0) { this.startWhenReady = true; this.emitHud(); return; }
+      where = 'solaris';
+    }
+    this.startWhenReady = false;
     this.gameState = 'playing';
     document.body.dataset.state = 'playing';
     if (document.activeElement instanceof HTMLElement) {
@@ -1017,11 +851,28 @@ export class Gta7GameEngine {
     this.keys.clear();
     this.justPressed.clear();
     this.mouseDown = false;
-    this.camYaw = this.pHeading;
-    this.camPitch = 0.22;
-    this.snapGameplayCamera();
-    this.showBanner('SOLARIS BAY', 'WASD Move · [Ctrl] Crouch · [C] Slide/Roll · [E] Drive', 'gold', 3.5);
+    if (where === 'oujda') this.placePlayer(OUJDA_SPAWN.x, OUJDA_SPAWN.z);
+    else this.placePlayer(PLAYER_SPAWN.x, PLAYER_SPAWN.z, PLAYER_SPAWN.heading);
+    this.startMissionByIndex(where === 'oujda' ? MISSIONS.findIndex((m) => m.id === 'oujda_rallye') : 0);
+    this.showBanner(where === 'oujda' ? 'OUJDA' : 'SOLARIS BAY', where === 'oujda' ? 'Place du 16 Août · WASD Move · [E] Drive · Click the radar for GPS' : 'WASD Move · [Ctrl] Crouch · [C] Slide/Roll · [E] Drive', 'gold', 3.8);
     this.emitHud();
+  }
+
+  /** Moves the player (and the car they are in) to the nearest street and fills it with life. */
+  private placePlayer(x: number, z: number, heading?: number) {
+    this.cancelVehicleEntry();
+    const n = heading === undefined ? this.roads.nearest(x, z, 200) : null;
+    if (n) {
+      const d = n.edge * 2, p = this.roads.sample(d, n.s, this.activeVehicle ? this.roads.lane(d) : this.roads.edges[n.edge].width / 2 + 1.6, _gp);
+      const c = this.hitWorld(p.x, p.z, this.activeVehicle ? 1.2 : 0.5); x = c.x; z = c.z; heading = Math.atan2(p.dx, p.dz);
+    }
+    const v = this.activeVehicle;
+    if (v) Object.assign(v, { x, z, y: groundHeightAt(x, z) + (v.kind === 'helicopter' ? 14 : 0.2), speed: 0, vx: 0, vz: 0, angularVel: 0, heading: heading ?? 0 });
+    this.px = x; this.pz = z; this.py = v ? v.y : groundHeightAt(x, z); this.pvx = this.pvy = this.pvz = 0; this.pHeading = heading ?? 0;
+    this.camYaw = this.pHeading; this.camPitch = 0.22;
+    if (!v) { this.playerRig.root.position.set(x, this.py, z); this.playerRig.root.rotation.y = this.pHeading; }
+    this.snapGameplayCamera();
+    this.managePopulation(0, true);
   }
 
   public pauseGame() {
@@ -1068,15 +919,9 @@ export class Gta7GameEngine {
       this.activeVehicle = null;
     }
     this.playerSirenActive = false;
-    this.px = PLAYER_SPAWN.x;
-    this.pz = PLAYER_SPAWN.z;
-    this.py = groundHeightAt(this.px, this.pz);
-    this.pvx = 0;
-    this.pvy = 0;
-    this.pvz = 0;
     this.pCrouching = false;
-    this.pHeading = PLAYER_SPAWN.heading;
-    this.camYaw = this.pHeading;
+    const hospital = oujda && this.pz > 600 ? oujda.places.find((p) => p.name.startsWith(busted ? 'Place du 16' : 'Hôpital')) : null;
+    if (hospital) this.placePlayer(hospital.x, hospital.z); else this.placePlayer(PLAYER_SPAWN.x, PLAYER_SPAWN.z, PLAYER_SPAWN.heading);
     this.pHealth = 100;
     this.pArmor = busted ? 50 : 100;
     this.pStamina = 100;
@@ -1092,7 +937,7 @@ export class Gta7GameEngine {
     if (busted) {
       this.showBanner('BUSTED · RELEASED ON BAIL', '-$1,000 SC-PD Precinct Bail Fee', 'red', 3.4);
     } else {
-      this.showBanner('SOLARIS MEDICAL', 'Respawned · Full Health & Armor Restored', 'cyan', 3.0);
+      this.showBanner(hospital ? 'HÔPITAL EL FARABI' : 'SOLARIS MEDICAL', 'Respawned · Full Health & Armor Restored', 'cyan', 3.0);
     }
     this.emitHud();
   }
@@ -1113,62 +958,8 @@ export class Gta7GameEngine {
     const baseZ = this.activeVehicle ? this.activeVehicle.z : this.pz;
     const baseH = this.activeVehicle ? this.activeVehicle.heading : this.pHeading;
 
-    const spawnX = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, baseX + Math.sin(baseH) * 8.5));
-    const spawnZ = Math.max(-WORLD_HALF + 20, Math.min(WORLD_HALF - 20, baseZ + Math.cos(baseH) * 8.5));
-    const clean = resolveCircleAABB(spawnX, spawnZ, 2.4, this.layout.colliders);
-    const gy = Math.max(0, groundHeightAt(clean.x, clean.z));
-
-    const rig = createVehicleRig(spec.brand, spec.colorHex, this.textures, !this.isSoftwareGl);
-    rig.root.position.set(clean.x, gy, clean.z);
-    rig.root.rotation.y = baseH;
-    this.scene.add(rig.root);
-
-    const newV: VehicleEntity = {
-      id: `delivered_${Date.now()}`,
-      name: spec.name,
-      kind: spec.kind,
-      brand: spec.brand,
-      rig,
-      x: clean.x,
-      y: gy,
-      z: clean.z,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      heading: baseH,
-      angularVel: 0,
-      speed: 0,
-      steerAngle: 0,
-      wheelSpin: 0,
-      bodyPitch: 0,
-      bodyRoll: 0,
-      rotorRpm: 0,
-      gear: 1,
-      rpmRatio: 0.22,
-      halfW: spec.kind === 'helicopter' ? 1.4 : spec.kind === 'taxi' ? 0.94 : 1.08,
-      halfL: spec.kind === 'helicopter' ? 3.5 : spec.kind === 'taxi' ? 2.02 : 2.42,
-      mass: spec.kind === 'helicopter' ? 3200 : spec.kind === 'swat' ? 3350 : spec.kind === 'suv' ? 2650 : 1680,
-      maxSpeed: spec.maxSpeed,
-      accel: spec.accel,
-      handling: spec.handling,
-      health: 100,
-      destroyed: false,
-      isTraffic: false,
-      isPolice: spec.kind === 'police' || spec.kind === 'swat',
-      isSwat: spec.kind === 'swat',
-      hasDriver: false,
-      occupantsInCar: 0,
-      driverRig: null,
-      passengerRig: null,
-      policeRole: 'pursuer',
-      aiTargetHeading: baseH,
-      aiTurnCooldown: 0,
-      aiTurnDir: 0,
-      crashCooldown: 0,
-      stunTimer: 0,
-      smokeTimer: 0,
-      grounded: true,
-    };
+    const clean = this.hitWorld(limitX(baseX + Math.sin(baseH) * 8.5, baseZ), limitZ(baseZ + Math.cos(baseH) * 8.5), 2.4);
+    const newV = this.addVehicle({ id: `delivered_${Date.now()}`, brand: spec.brand, name: spec.name, color: spec.colorHex, x: clean.x, z: clean.z, heading: baseH, maxSpeed: spec.maxSpeed, accel: spec.accel, handling: spec.handling });
     this.vehicles.push(newV);
 
     this.resumeGame();
@@ -1214,12 +1005,17 @@ export class Gta7GameEngine {
   public setTimeOfDay(tod: TimeOfDay) {
     this.timeOfDay = tod;
     this.world.applyTimeOfDay(tod, this.scene);
+    this.sunOffset.copy(this.world.sunLight.position);
+    this.city?.setNight(tod === 'night' ? 1 : tod === 'sunset' ? 0.55 : tod === 'golden' ? 0.12 : 0);
+    setHeadlightBeams(tod === 'night' ? 1 : tod === 'sunset' ? 0.6 : 0);
+    if (this.city) this.scene.remove(this.city.group); // the Solaris material pass must not restyle Oujda
     const nextEnv = buildHDRIEnvironment(this.renderer, tod);
     if (this.envTexture) this.envTexture.dispose();
     this.envTexture = nextEnv;
     this.scene.environment = nextEnv;
     applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.isSoftwareGl);
     syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
+    if (this.city) this.scene.add(this.city.group);
     this.worldClockMinutes =
       tod === 'golden' ? 17 * 60 + 20 : tod === 'noon' ? 12 * 60 + 30 : tod === 'sunset' ? 19 * 60 + 45 : 23 * 60 + 15;
     this.emitHud();
@@ -1244,27 +1040,11 @@ export class Gta7GameEngine {
   }
 
   public teleportToDistrict(districtId: string) {
-    const d = DISTRICTS.find((x) => x.id === districtId);
+    const place = districtId.startsWith('oujda:') && oujda ? oujda.places[Number(districtId.slice(6))] : null;
+    const d = place ?? DISTRICTS.find((x) => x.id === districtId);
     if (!d) return;
-    this.cancelVehicleEntry();
-    if (this.activeVehicle) {
-      this.activeVehicle.x = d.spawnX;
-      this.activeVehicle.z = d.spawnZ;
-      this.activeVehicle.y = groundHeightAt(d.spawnX, d.spawnZ) + (this.activeVehicle.kind === 'helicopter' ? 12 : 0.2);
-      this.activeVehicle.speed = 0;
-      this.activeVehicle.vx = 0;
-      this.activeVehicle.vz = 0;
-      this.activeVehicle.angularVel = 0;
-      this.activeVehicle.heading = d.spawnHeading;
-    } else {
-      this.px = d.spawnX;
-      this.pz = d.spawnZ;
-      this.py = groundHeightAt(d.spawnX, d.spawnZ);
-      this.pHeading = d.spawnHeading;
-    }
-    this.camYaw = d.spawnHeading;
+    if ('spawnX' in d) this.placePlayer(d.spawnX, d.spawnZ, d.spawnHeading); else this.placePlayer(d.x, d.z);
     this.resumeGame();
-    this.snapGameplayCamera();
     this.showBanner(d.name.toUpperCase(), d.subtitle, 'gold', 2.8);
   }
 
@@ -1362,7 +1142,7 @@ export class Gta7GameEngine {
     if (this.gameState === 'title') {
       if (code === 'Enter' || code === 'Space') {
         e.preventDefault();
-        this.startGame();
+        this.startGame('oujda');
       }
       return;
     }
@@ -1709,6 +1489,7 @@ export class Gta7GameEngine {
 
     if (this.gameState === 'title') {
       this.updateTitleFlyover(dt);
+      this.managePopulation(dt);
       this.updateTrafficAndPeds(dt * 0.65);
       this.resolveAllVehicleCollisions(dt * 0.65);
       this.sound.updateContinuous({
@@ -1741,8 +1522,15 @@ export class Gta7GameEngine {
 
     const focusX = this.activeVehicle ? this.activeVehicle.x : this.px;
     const focusZ = this.activeVehicle ? this.activeVehicle.z : this.pz;
-    this.world.sunLight.target.position.set(focusX, 0, focusZ);
-    this.world.skyMesh.position.set(focusX, 0, focusZ);
+    // the sun travels with the player; whole-metre steps keep shadow edges from crawling
+    const viewX = this.gameState === 'title' ? this.camera.position.x : focusX, viewZ = this.gameState === 'title' ? this.camera.position.z : focusZ, focusY = this.gameState === 'title' ? 0 : this.py;
+    const sx = Math.round(viewX), sz = Math.round(viewZ);
+    this.world.sunLight.target.position.set(sx, 0, sz);
+    this.world.sunLight.position.set(sx + this.sunOffset.x, this.sunOffset.y, sz + this.sunOffset.z);
+    this.world.skyMesh.position.set(viewX, 0, viewZ);
+    this.world.group.visible = viewZ < 1300 + focusY * 6;
+    this.city?.update(viewX, viewZ, this.elapsed);
+    this.guide.update(this.gps, this.gameState !== 'title' && this.activeVehicle?.kind !== 'helicopter', this.elapsed);
 
     if (this.composer) {
       if (this.bloomPass) this.bloomPass.enabled = this.graphics.bloom;
@@ -1780,11 +1568,14 @@ export class Gta7GameEngine {
   private updateTitleFlyover(dt: number) {
     const angle = this.elapsed * 0.14;
     const radius = 84;
-    const cx = Math.sin(angle) * radius - 14;
-    const cz = Math.cos(angle) * radius + 12;
-    const cy = 28 + Math.sin(angle * 1.4) * 7;
-    this.camera.position.set(cx, cy, cz);
-    this.camera.lookAt(-18, 10, 12);
+    if (oujda) {
+      // over Place du 16 Aout and its clock tower
+      this.camera.position.set(OUJDA_SPAWN.x + Math.sin(angle) * 105, 46 + Math.sin(angle * 1.4) * 9, OUJDA_SPAWN.z + Math.cos(angle) * 105);
+      this.camera.lookAt(OUJDA_SPAWN.x, 8, OUJDA_SPAWN.z);
+    } else {
+      this.camera.position.set(Math.sin(angle) * radius - 14, 28 + Math.sin(angle * 1.4) * 7, Math.cos(angle) * radius + 12);
+      this.camera.lookAt(-18, 10, 12);
+    }
     const idlePose = computeHumanoidPose({
       locomotion: 'idle',
       stridePhase: 0,
@@ -1827,7 +1618,7 @@ export class Gta7GameEngine {
     const sinH = Math.sin(v.heading);
     const cosH = Math.cos(v.heading);
     const sideOffset = v.kind === 'helicopter' ? 2.35 : v.halfW + 0.72;
-    const fwdOffset = v.kind === 'helicopter' ? 0.7 : -0.14;
+    const fwdOffset = v.kind === 'helicopter' ? 0.7 : VEHICLE_SPECS[v.brand].seat[2] - 0.15;
     const x = v.x + cosH * sideOffset + sinH * fwdOffset;
     const z = v.z - sinH * sideOffset + cosH * fwdOffset;
     const y = Math.max(groundHeightAt(x, z), v.y);
@@ -2106,6 +1897,8 @@ export class Gta7GameEngine {
         this.activeVehicle = v;
         this.playerSirenActive = v.isPolice && this.wanted.stars > 0;
         v.isTraffic = false;
+        v.pooled = false;
+        v.track = null;
         v.policeRole = 'pursuer';
         this.mountPlayerIntoVehicle(v);
         this.camYaw = v.heading;
@@ -2263,12 +2056,21 @@ export class Gta7GameEngine {
       this.updateReticleTargetPreview();
     }
 
+    this.managePopulation(dt);
     this.updatePoliceDispatchWaves(dt);
     this.updatePoliceHelicopter(dt);
+    if (this.rightMouseDown && !this.activeVehicle && this.pWeapon !== 'unarmed') {
+      const fx = Math.sin(this.camYaw), fz = Math.cos(this.camYaw);
+      for (const p of this.peds) {
+        const dx = p.x - this.px, dz = p.z - this.pz, d = Math.hypot(dx, dz);
+        if (!p.isPolice && p.koTimer <= 0 && !p.fleeing && p.cowerTimer <= 0 && d < 9 && (dx * fx + dz * fz) / (d || 1) > 0.94) { p.handsUpTimer = 1.4; p.stayTimer = 0; p.baseActivity = 'none'; }
+      }
+    }
     this.updateTrafficAndPeds(dt);
     this.resolveAllVehicleCollisions(dt);
     this.updatePickups(dt);
     this.updateMissions(dt);
+    this.updateGps(dt);
     this.updateWantedAndBusted(dt);
     this.updateParticles(dt);
 
@@ -2298,7 +2100,9 @@ export class Gta7GameEngine {
     let bestD = maxDist;
     for (const v of this.vehicles) {
       if (v.destroyed) continue;
-      const d = Math.hypot(v.x - this.px, v.z - this.pz);
+      // measured to the bodywork, so a bus is as easy to board as a scooter
+      const rx = this.px - v.x, rz = this.pz - v.z, sh = Math.sin(v.heading), ch = Math.cos(v.heading);
+      const d = 1.4 + Math.hypot(Math.max(0, Math.abs(rx * sh + rz * ch) - v.halfL), Math.max(0, Math.abs(rx * ch - rz * sh) - v.halfW));
       if (d < bestD && Math.abs(v.y - this.py) < 4.5) {
         bestD = d;
         best = v;
@@ -2334,60 +2138,13 @@ export class Gta7GameEngine {
     isSwat: boolean,
     fleeing: boolean
   ) {
-    const clean = resolveCircleAABB(x, z, 0.55, this.layout.colliders);
-    const gy = groundHeightAt(clean.x, clean.z);
-    this.scene.add(seatRig.root);
-    seatRig.root.position.set(clean.x, gy, clean.z);
-    seatRig.root.rotation.set(0, heading, 0);
+    const clean = this.hitWorld(x, z, 0.5);
+    seatRig.root.visible = true;
     seatRig.contactShadow.visible = true;
     seatRig.bodyScaleGroup.scale.set(1, 1, 1);
     seatRig.setWeapon(isSwat ? 'carbine' : isPolice ? 'pistol' : 'unarmed');
-
-    let laserLine: THREE.Line | undefined;
-    if (isPolice) {
-      const lGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]);
-      laserLine = new THREE.Line(
-        lGeo,
-        new THREE.LineBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.85 })
-      );
-      laserLine.visible = false;
-      this.scene.add(laserLine);
-    }
-
-    if (this.peds.length > 42) {
-      const removableIdx = this.peds.findIndex(
-        (p) => p.id.includes('_exit_') && Math.hypot(p.x - this.px, p.z - this.pz) > 85
-      );
-      if (removableIdx >= 0) {
-        const old = this.peds[removableIdx];
-        this.scene.remove(old.rig.root);
-        if (old.laserLine) this.scene.remove(old.laserLine);
-        this.peds.splice(removableIdx, 1);
-      }
-    }
-
-    const hp = isSwat ? 150 : 100;
-    this.peds.push({
-      id: `${isSwat ? 'swat_exit' : isPolice ? 'cop_exit' : 'driver_exit'}_${Math.floor(this.elapsed * 1000)}_${this.peds.length}`,
-      rig: seatRig,
-      x: clean.x,
-      y: gy,
-      z: clean.z,
-      heading,
-      speed: isSwat ? 5.2 : isPolice ? 4.8 : 2.1,
-      stridePhase: 0,
-      isPolice,
-      isSwat,
-      fleeing,
-      hp,
-      maxHp: hp,
-      koTimer: 0,
-      knockdownProgress: 0,
-      telegraphTimer: 0,
-      fireCooldown: isSwat ? 0.85 : 1.15,
-      strafeSign: this.peds.length % 2 === 0 ? 1 : -1,
-      laserLine,
-    });
+    const kind = isSwat ? 'swat_exit' : isPolice ? 'cop_exit' : 'driver_exit';
+    this.addPed(seatRig, `${kind}_${Math.floor(this.elapsed * 1000)}_${this.peds.length}`, clean.x, clean.z, heading, { police: isPolice, swat: isSwat, fleeing });
   }
 
   private deployPoliceOfficersFromCruiser(v: VehicleEntity) {
@@ -2479,7 +2236,7 @@ export class Gta7GameEngine {
       return;
     }
 
-    const near = this.findNearestVehicle(8.8);
+    const near = this.findNearestVehicle(5.8);
     if (near) {
       this.pCrouching = false;
       this.pRollTimer = 0;
@@ -2690,19 +2447,19 @@ export class Gta7GameEngine {
 
     const prevX = this.px;
     const prevZ = this.pz;
-    this.px = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, this.px + this.pvx * dt));
-    this.pz = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, this.pz + this.pvz * dt));
+    this.px = limitX(this.px + this.pvx * dt, this.pz);
+    this.pz = limitZ(this.pz + this.pvz * dt);
     this.py += this.pvy * dt;
 
-    const col = resolveCircleAABB(this.px, this.pz, 0.55, this.layout.colliders, this.pvx, this.pvz, this.py);
+    const col = this.hitWorld(this.px, this.pz, 0.42, this.pvx, this.pvz, this.py);
     this.px = col.x;
     this.pz = col.z;
 
-    const groundY = groundHeightAt(this.px, this.pz);
-    if (this.py <= groundY && !inWater) {
+    const groundY = groundHeightAt(this.px, this.pz, this.py);
+    if (this.py <= groundY && (!inWater || groundY > WATER_LEVEL)) {
       if (!this.pGrounded && this.pvy < -5) {
         this.pLandCompression = Math.min(1, Math.abs(this.pvy) / 14);
-        this.sound.playFootstep(this.pz > 275 ? 'sand' : 'asphalt');
+        this.sound.playFootstep(this.pz > 275 && !(oujda && this.pz > 600) && !onBridge(this.px, this.pz) ? 'sand' : 'asphalt');
       }
       this.py = groundY;
       this.pvy = 0;
@@ -2725,7 +2482,7 @@ export class Gta7GameEngine {
       if (stepIndex !== this.pLastFootStep) {
         this.pLastFootStep = stepIndex;
         if (!this.pCrouching) {
-          this.sound.playFootstep(this.pz > 275 ? 'sand' : 'asphalt');
+          this.sound.playFootstep(this.pz > 275 && !(oujda && this.pz > 600) && !onBridge(this.px, this.pz) ? 'sand' : 'asphalt');
         }
       }
     }
@@ -2936,7 +2693,8 @@ export class Gta7GameEngine {
     const startY = this.py + (this.pCrouching ? 1.05 : 1.42);
     const startZ = this.pz + Math.cos(this.camYaw) * 0.65;
 
-    const maxRange = isShotgun ? 32 : 76;
+    let maxRange = isShotgun ? 32 : 76;
+    maxRange *= clearFraction(this.camera.position.x, this.camera.position.y, this.camera.position.z, this.camera.position.x + _v3.x * maxRange, this.camera.position.y + _v3.y * maxRange, this.camera.position.z + _v3.z * maxRange);
     const bodyDmg = isShotgun ? 65 : isCarbine ? 25 : 22;
     const headDmg = isShotgun ? 150 : 100;
 
@@ -3056,9 +2814,7 @@ export class Gta7GameEngine {
     }
 
     for (const ped of this.peds) {
-      if (!ped.isPolice && Math.hypot(ped.x - this.px, ped.z - this.pz) < 40) {
-        ped.fleeing = true;
-      }
+      if (Math.hypot(ped.x - this.px, ped.z - this.pz) < 40) this.scare(ped);
     }
 
     const posArr = this.tracerLine.geometry.attributes.position as THREE.BufferAttribute;
@@ -3105,8 +2861,8 @@ export class Gta7GameEngine {
       const targetVy = ascend * 18;
       v.vy += (targetVy - v.vy) * (1 - Math.exp(-3.4 * dt));
 
-      v.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.x + v.vx * dt));
-      v.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.z + v.vz * dt));
+      v.x = limitX(v.x + v.vx * dt, v.z);
+      v.z = limitZ(v.z + v.vz * dt);
       const minY = Math.max(WATER_LEVEL + 0.8, groundHeightAt(v.x, v.z));
       v.y = Math.max(minY, Math.min(165, v.y + v.vy * dt));
       if (v.y <= minY + 0.05) {
@@ -3176,11 +2932,11 @@ export class Gta7GameEngine {
         }
       }
 
-      v.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.x + v.vx * dt));
-      v.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.z + v.vz * dt));
+      v.x = limitX(v.x + v.vx * dt, v.z);
+      v.z = limitZ(v.z + v.vz * dt);
 
-      const groundY = groundHeightAt(v.x, v.z);
-      const prevGroundY = groundHeightAt(prevX, prevZ);
+      const groundY = groundHeightAt(v.x, v.z, v.y);
+      const prevGroundY = groundHeightAt(prevX, prevZ, v.y);
       const slopeVy = (groundY - prevGroundY) / Math.max(dt, 0.001);
 
       if (v.grounded) {
@@ -3219,7 +2975,7 @@ export class Gta7GameEngine {
         }
       }
 
-      const col = resolveCircleAABB(v.x, v.z, 2.15, this.layout.colliders, v.vx, v.vz, v.y);
+      const col = collideCar(this.layout.colliders, v);
       if (col.hit) {
         v.x = col.x;
         v.z = col.z;
@@ -3260,7 +3016,7 @@ export class Gta7GameEngine {
       const suspAlpha = 1 - Math.exp(-8.5 * dt);
       v.bodyPitch += (kin.bodyPitch - v.bodyPitch) * suspAlpha;
       v.bodyRoll += (kin.bodyRoll - v.bodyRoll) * suspAlpha;
-      v.wheelSpin += (v.speed / 0.38) * dt;
+      v.wheelSpin += (v.speed / v.wheelR) * dt;
 
       for (const pivot of v.rig.frontSteerPivots) {
         pivot.rotation.y = -v.steerAngle;
@@ -3343,7 +3099,7 @@ export class Gta7GameEngine {
     v.rig.root.rotation.y = v.heading;
     v.rig.bodyGroup.rotation.x = v.bodyPitch;
     v.rig.bodyGroup.rotation.z = v.bodyRoll;
-    const groundAtV = groundHeightAt(v.x, v.z);
+    const groundAtV = groundHeightAt(v.x, v.z, v.y);
     v.rig.contactShadow.position.y = Math.max(0.03, groundAtV - v.y + 0.03);
 
     this.px = v.x;
@@ -3422,25 +3178,21 @@ export class Gta7GameEngine {
 
       const dist = Math.hypot(v.x - focusX, v.z - focusZ);
       if (!v.hasDriver || v.destroyed || dist > 195) {
-        const aheadX = focusX + Math.sin(focusH) * 125 + (Math.random() - 0.5) * 60;
-        const aheadZ = focusZ + Math.cos(focusH) * 125 + (Math.random() - 0.5) * 60;
-
-        let snapX = NS_ROAD_COORDS.reduce((best, r) => (Math.abs(r - aheadX) < Math.abs(best - aheadX) ? r : best), 0);
-        let snapZ = Math.max(-230, Math.min(255, aheadZ));
-        if (Math.hypot(snapX - focusX, snapZ - focusZ) < 75) {
-          snapZ = focusZ - Math.cos(focusH) * 125;
-        }
-        const clean = resolveCircleAABB(snapX, snapZ, 2.4, this.layout.colliders);
-
-        v.x = clean.x;
-        v.z = clean.z;
+        const spot = this.findRoadSpot(focusX, focusZ, 80, 155, { ahead: focusH, minWidth: v.isSwat ? 7 : 0 });
+        if (!spot) continue;
+        v.x = spot.x;
+        v.z = spot.z;
+        v.route = null;
+        v.track = null;
+        v.detour = 0;
+        v.blockedTime = 0;
         v.y = groundHeightAt(v.x, v.z);
         v.vx = 0;
         v.vz = 0;
         v.speed = 0;
         v.angularVel = 0;
         v.stunTimer = 0;
-        v.rig.paintMat.color.setHex(v.isSwat ? 0x111620 : 0x0f172a);
+        v.rig.paintMat.color.setHex(VEHICLE_SPECS[v.brand].colors[0]);
         v.rig.paintMat.roughness = v.isSwat ? 0.36 : 0.11;
         v.rig.paintMat.clearcoat = v.isSwat ? 0.45 : 1.0;
 
@@ -3450,7 +3202,7 @@ export class Gta7GameEngine {
           this.roadblockCooldown = 16;
         } else {
           v.policeRole = v.isSwat ? 'interceptor' : activeCruisers % 2 === 0 ? 'pursuer' : 'flanker';
-          v.heading = Math.atan2(focusX - v.x, focusZ - v.z);
+          v.heading = spot.heading;
         }
 
         this.populatePoliceOccupants(v);
@@ -3512,70 +3264,305 @@ export class Gta7GameEngine {
     }
   }
 
-  private shouldTrafficStopForRedLight(v: VehicleEntity): boolean {
-    if (this.wanted.stars >= 3 && Math.hypot(v.x - this.px, v.z - this.pz) < 45) {
-      return false;
-    }
+  /** Signal seen by a driver about to enter the node at the end of the track. */
+  private signalFor(t: Track, dx: number, dz: number): 'green' | 'amber' | 'red' {
+    const n = this.roads.end(t.d), k = n - this.solarisRoads.firstNode;
+    if (k < 0 || k >= this.solarisRoads.nodeCount) return this.roads.signal(n, dx, dz, this.elapsed);
+    if (this.roads.nodes[n].out.length < 3) return 'green';
     const sig = this.world.getTrafficSignalState();
-    const fwdX = Math.sin(v.heading);
-    const fwdZ = Math.cos(v.heading);
-    const isNS = Math.abs(fwdZ) >= Math.abs(fwdX);
-
-    if (isNS && sig.nsGo) return false;
-    if (!isNS && sig.ewGo) return false;
-
-    if (isNS) {
-      for (const rz of EW_ROAD_COORDS) {
-        const ahead = (rz - v.z) * Math.sign(fwdZ);
-        if (ahead > 12.5 && ahead < 20.5) return true;
-      }
-    } else {
-      for (const rx of NS_ROAD_COORDS) {
-        const ahead = (rx - v.x) * Math.sign(fwdX);
-        if (ahead > 12.5 && ahead < 20.5) return true;
-      }
-    }
-    return false;
+    return Math.abs(dz) >= Math.abs(dx) ? sig.nsPhase : sig.ewPhase;
   }
 
-  private tryTrafficIntersectionTurn(v: VehicleEntity, dt: number) {
-    if (v.aiTurnCooldown > 0) {
-      v.aiTurnCooldown = Math.max(0, v.aiTurnCooldown - dt);
-      return;
-    }
+  /** Everyday driving: lanes, bends, lights, queues, and a way round whatever is parked in the road. */
+  private driveTraffic(v: VehicleEntity, dt: number, blinkFlash: boolean) {
+    const g = this.roads, minW = v.halfW > 1.02 ? 8.5 : 0, onFoot = !this.activeVehicle;
+    v.track ??= trackAt(g, v.x, v.z, v.heading, Math.random, minW);
+    const t = v.track;
+    if (!t) { v.speed = 0; v.vx = v.vz = 0; v.blockedTime += dt; return; }
+    const here = trackPoint(g, t, 0, _gp), off = Math.hypot(v.x - here.x, v.z - here.z);
+    if (off > 18) { v.track = null; return; }
+    const along = (v.x - here.x) * here.dx + (v.z - here.z) * here.dz, facing = Math.cos(Math.atan2(here.dx, here.dz) - v.heading);
+    if (!advanceTrack(g, t, v.speed * dt * Math.max(0.15, facing) + Math.max(-1.5, Math.min(1.5, along)) * Math.min(1, 2.5 * dt), Math.random, minW)) { v.track = null; v.blockedTime = 99; return; }
 
-    let nearRx: number | null = null;
-    let nearRz: number | null = null;
-    for (const rx of NS_ROAD_COORDS) {
-      if (rx === -352) continue;
-      if (Math.abs(v.x - rx) < 6.2) {
-        nearRx = rx;
-        break;
+    const limit = g.edges[t.d >> 1].speed, fx = Math.sin(v.heading), fz = Math.cos(v.heading), len = g.edges[t.d >> 1].len;
+    const aim = trackPoint(g, t, 3.2 + v.speed * 0.42 + v.halfL * 0.6, _gp, v.detour > 0 ? -2.9 : 0);
+    let diff = Math.atan2(aim.x - v.x, aim.z - v.z) - v.heading;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    const bend = trackPoint(g, t, 5 + v.speed * 0.95, _gp2), bendAngle = Math.atan2(fx * bend.dz - fz * bend.dx, fx * bend.dx + fz * bend.dz);
+    let target = Math.min(cornerSpeed(limit, bendAngle), cornerSpeed(limit, diff), v.maxSpeed * 0.6);
+
+    // traffic lights: stop at the line, not in the middle of the junction
+    const g0 = trackPoint(g, { d: t.d, s: len, next: -1 }, 0, _gp2);
+    const line = len - t.s - (this.roads.nodes[g.end(t.d)].out.length > 2 ? g.edges[t.d >> 1].width / 2 + 3 : 2) - v.halfL;
+    let waitingForLight = false;
+    if (line > -1.2 && line < 34 && !(this.wanted.stars >= 3 && Math.hypot(v.x - this.px, v.z - this.pz) < 45) && this.signalFor(t, g0.dx, g0.dz) !== 'green') {
+      target = Math.min(target, Math.sqrt(8 * Math.max(0, line - 0.3))); waitingForLight = line < 4;
+    }
+    // whoever is ahead
+    let blocker: VehicleEntity | null = null, personAhead = false;
+    if (v.detour > 0) { v.detour -= dt; target = Math.min(target, 4.5); }
+    for (const o of this.vehicles) {
+      if (o === v || o.kind === 'helicopter') continue;
+      const dx = o.x - v.x, dz = o.z - v.z; if (Math.abs(dx) > 26 || Math.abs(dz) > 26 || Math.abs(o.y - v.y) > 3) continue;
+      const ahead = dx * fx + dz * fz, side = dx * fz - dz * fx, rel = fx * Math.sin(o.heading) + fz * Math.cos(o.heading);
+      const across = Math.abs(rel) * o.halfW + Math.sqrt(1 - Math.min(1, rel * rel)) * o.halfL, gap = ahead - v.halfL - (Math.abs(rel) * o.halfL + Math.sqrt(1 - Math.min(1, rel * rel)) * o.halfW);
+      if (ahead < 0 || gap > 16 || Math.abs(side) > v.halfW + across + 0.12) continue;
+      if (rel < -0.5 && Math.abs(side) > 1.2) continue;                      // oncoming, in its own lane
+      if (v.detour > 0 && gap > 0.8) continue;
+      const allowed = Math.max(0, rel > 0 ? o.vx * fx + o.vz * fz : 0) + Math.max(0, gap - 1.8) * 1.1;
+      if (allowed < target) { target = allowed; blocker = o; }
+    }
+    const reach = 5 + v.speed * 0.75;
+    const person = (x: number, z: number) => { const dx = x - v.x, dz = z - v.z, a = dx * fx + dz * fz - v.halfL; return a > -0.4 && a < reach && Math.abs(dx * fz - dz * fx) < v.halfW + 0.55; };
+    if (onFoot && person(this.px, this.pz) && Math.abs(this.py - v.y) < 2) { target = 0; personAhead = true; }
+    else for (const q of this.peds) if (q.koTimer <= 0 && person(q.x, q.z)) { target = Math.min(target, 1); personAhead = true; break; }
+
+    if (target < 0.7 && v.speed < 0.9 && !waitingForLight) {
+      const before = v.blockedTime; v.blockedTime += dt;
+      if (before < 2.2 && v.blockedTime >= 2.2 && Math.hypot(v.x - this.px, v.z - this.pz) < 45 && this.gameState === 'playing') this.sound.playHorn(false);
+      if (v.blockedTime > 4.5 && v.detour <= 0 && !personAhead && (!blocker?.isTraffic || v.blockedTime > 9)) { v.detour = 4; v.blockedTime = 3; }
+    } else v.blockedTime = Math.max(0, v.blockedTime - dt * 2);
+
+    const prev = v.speed, up = 2.4 * Math.min(1.3, 1600 / v.mass + 0.35), down = 9;
+    v.speed += Math.max(-down * dt, Math.min(up * dt, target - v.speed));
+    const radius = 3.6 * Math.pow(v.halfL / 2.2, 0.75), turn = Math.max(-1, Math.min(1, diff * 2.2)) * (v.speed / radius) * 0.9;
+    v.heading += Math.sign(turn) * Math.min(Math.abs(turn), Math.abs(diff) * 5) * dt;
+    v.steerAngle += (Math.max(-0.6, Math.min(0.6, -diff)) - v.steerAngle) * (1 - Math.exp(-9 * dt));
+    v.vx = Math.sin(v.heading) * v.speed; v.vz = Math.cos(v.heading) * v.speed;
+    v.x += v.vx * dt; v.z += v.vz * dt;
+    const col = collideCar(this.layout.colliders, v);
+    if (col.hit) { v.x = col.x; v.z = col.z; v.speed *= Math.exp(-2.5 * dt); if (v.speed < 1.2) v.blockedTime += dt * 1.6; }
+
+    const nextTurn = t.next >= 0 && len - t.s < 26 ? turnAngle(g, t.d, t.next) : 0;
+    v.aiTurnDir = nextTurn > 0.5 || v.detour > 0.01 && nextTurn > 0 ? -1 : nextTurn < -0.5 || v.detour > 0 ? 1 : 0;
+    if (v.rig.blinkerLeftMat) v.rig.blinkerLeftMat.emissiveIntensity = v.aiTurnDir > 0 && blinkFlash ? 2.4 : 0.06;
+    if (v.rig.blinkerRightMat) v.rig.blinkerRightMat.emissiveIntensity = v.aiTurnDir < 0 && blinkFlash ? 2.4 : 0.06;
+    const pitch = Math.max(-0.06, Math.min(0.06, (-(v.speed - prev) / Math.max(dt, 0.001)) * 0.004)), k = 1 - Math.exp(-7 * dt);
+    v.bodyPitch += (pitch - v.bodyPitch) * k; v.bodyRoll += (Math.max(-0.05, Math.min(0.05, turn * v.speed * 0.006)) - v.bodyRoll) * k;
+    v.y = groundHeightAt(v.x, v.z); v.wheelSpin += (v.speed / v.wheelR) * dt;
+    for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
+    for (const q of v.rig.frontSteerPivots) q.rotation.y = -v.steerAngle;
+    v.rig.brakeLightMat.emissiveIntensity = target < prev - 0.4 || v.speed < 0.3 ? 2.4 : 0.45;
+  }
+
+  private inView(x: number, z: number, y = 1): boolean {
+    this.camera.getWorldDirection(_v1);
+    const dx = x - this.camera.position.x, dz = z - this.camera.position.z, d = Math.hypot(dx, dz) || 1, l = Math.hypot(_v1.x, _v1.z) || 1;
+    if ((dx * _v1.x + dz * _v1.z) / (d * l) < 0.45) return false;
+    return clearFraction(this.camera.position.x, this.camera.position.y, this.camera.position.z, x, y + 0.6, z) >= 1;
+  }
+
+  /** A free stretch of road between minD and maxD metres from (x, z), out of the player's sight when it is close. */
+  private findRoadSpot(x: number, z: number, minD: number, maxD: number, o: { minWidth?: number; ahead?: number; anyView?: boolean } = {}): { x: number; z: number; heading: number; track: Track } | null {
+    const g = this.roads, ids = g.edgesNear(x, z, maxD); if (!ids.length) return null;
+    for (let k = 0; k < 30; k++) {
+      const id = ids[Math.floor(Math.random() * ids.length)], e = g.edges[id];
+      if (e.len < 14 || e.width < (o.minWidth ?? 0)) continue;
+      const d = id * 2 + (!e.oneway && Math.random() < 0.5 ? 1 : 0), s = 5 + Math.random() * (e.len - 10), p = g.sample(d, s, g.lane(d), _gp), dist = Math.hypot(p.x - x, p.z - z);
+      if (dist < minD || dist > maxD) continue;
+      if (o.ahead !== undefined && k < 18 && (p.x - x) * Math.sin(o.ahead) + (p.z - z) * Math.cos(o.ahead) < dist * 0.4) continue;
+      if (this.vehicles.some((v) => Math.abs(v.x - p.x) < 13 && Math.abs(v.z - p.z) < 13)) continue;
+      const spot = { x: p.x, z: p.z, heading: Math.atan2(p.dx, p.dz), track: { d, s, next: pickNext(g, d, Math.random, o.minWidth ?? 0) } };
+      if (!o.anyView && dist < 190 && this.inView(spot.x, spot.z, groundHeightAt(spot.x, spot.z))) continue;
+      return spot;
+    }
+    return null;
+  }
+
+  /** Keeps the street life around the player: recycles far traffic and people, and swaps kerbside cars for real ones. */
+  private managePopulation(dt: number, fresh = false) {
+    const fx = this.activeVehicle ? this.activeVehicle.x : this.px, fz = this.activeVehicle ? this.activeVehicle.z : this.pz;
+    if (this.parked) {
+      const r = this.activeVehicle ? 26 + Math.min(24, Math.abs(this.activeVehicle.speed) * 0.7) : 19;
+      for (let i = 0; i < (fresh ? 30 : 2); i++) { const c = this.parked.nearest(fx, fz, r); if (!c) break; this.takeParked(c); }
+    }
+    this.poolTimer -= dt;
+    if (this.poolTimer > 0 && !fresh) return;
+    this.poolTimer = 0.25;
+    let moved = 0, traffic = 0;
+    for (const v of [...this.vehicles]) {
+      if (v === this.activeVehicle || this.vehicleEntry?.vehicle === v || this.closingDoorVehicle?.vehicle === v) continue;
+      const dist = Math.hypot(v.x - fx, v.z - fz);
+      if (v.pooled) {
+        if (v.isTraffic) traffic++;
+        if (v.isPolice && this.wanted.stars > 0) continue;
+        const gone = v.destroyed || !v.hasDriver;
+        if (!fresh && !(dist > 235 || (dist > 80 && (gone || v.blockedTime > 11) && !this.inView(v.x, v.z, v.y)))) continue;
+        if (gone && v.isTraffic) { this.removeVehicle(v); traffic--; continue; }
+        if (moved >= (fresh ? 99 : 4)) continue;
+        const spot = this.findRoadSpot(fx, fz, fresh ? 16 : 60, 215, { minWidth: v.halfW > 1.02 ? 8.5 : 0, anyView: fresh });
+        if (!spot) { v.track = null; continue; }
+        moved++;
+        if (v.isPolice) this.populatePoliceOccupants(v);
+        Object.assign(v, { x: spot.x, z: spot.z, y: groundHeightAt(spot.x, spot.z), heading: spot.heading, track: spot.track, speed: 6, vx: 0, vz: 0, angularVel: 0, blockedTime: 0, detour: 0, stunTimer: 0, health: 100, bodyPitch: 0, bodyRoll: 0 });
+      } else if (v.parkedCar) {
+        const c = v.parkedCar;
+        if (dist > 62 && v.health >= 100 && !v.hasDriver && Math.hypot(v.x - c.x, v.z - c.z) < 0.25) { this.parked?.setTaken(c, false); this.removeVehicle(v); }
+        else if (dist > 260 && !this.inView(v.x, v.z, v.y)) this.removeVehicle(v);
+      } else if (v.id.startsWith('traffic_') && dist > 260) this.removeVehicle(v);
+    }
+    const want = this.isSoftwareGl ? 14 : 32;
+    if (traffic < want && !fresh) {
+      const brands: VehicleBrand[] = ['petit_taxi', 'hatch', 'sedan', 'grand_taxi', 'scooter', 'van', 'g63', 'pickup', 'triporteur', 'minibus', 'petit_taxi', 'hatch'];
+      const v = this.addVehicle({ id: `traffic_${Date.now()}`, brand: brands[Math.floor(Math.random() * brands.length)], x: fx, z: fz + 5000, heading: 0, traffic: true, pooled: true });
+      this.seatDriver(v); this.vehicles.push(v);
+    }
+    let placed = 0;
+    for (const p of [...this.peds]) {
+      const dist = Math.hypot(p.x - fx, p.z - fz);
+      if (p.id.includes('_exit_')) { if (dist > 140) { p.rig.dispose(); p.rig.root.removeFromParent(); p.laserLine?.removeFromParent(); this.peds.splice(this.peds.indexOf(p), 1); } continue; }
+      if (p.isPolice && this.wanted.stars > 0 && dist < 260) continue;
+      if ((fresh || dist > 125 || p.stuckTime > 9) && placed < (fresh ? 99 : 5)) { this.placePed(p, fx, fz, fresh ? 7 : 42, fresh ? 90 : 118, fresh); placed++; }
+    }
+  }
+
+  private takeParked(c: ParkedCar): VehicleEntity {
+    this.parked!.setTaken(c, true);
+    const v = this.addVehicle({ id: `parked_${Math.round(c.x * 10)}_${Math.round(c.z * 10)}`, brand: c.brand, color: c.color, x: c.x, z: c.z, heading: c.yaw });
+    v.parkedCar = c; this.vehicles.push(v);
+    return v;
+  }
+
+  // ------------------------------------------------------------------ people
+  private talkSpot: { x: number; z: number; heading: number } | null = null;
+
+  /** Puts somebody on a pavement near the player with something to do: walking, on the phone, chatting, sitting on a bench, leaning on a wall. */
+  private placePed(p: PedEntity, fx: number, fz: number, minD: number, maxD: number, anyView: boolean) {
+    const g = this.roads, ids = g.edgesNear(fx, fz, maxD);
+    Object.assign(p, { fleeing: false, stayTimer: 0, cowerTimer: 0, handsUpTimer: 0, stuckTime: 0, koTimer: 0, knockdownProgress: 0, hp: p.maxHp, baseActivity: 'none', track: null });
+    const put = (x: number, z: number, heading: number) => { p.x = x; p.z = z; p.y = groundHeightAt(x, z); p.heading = heading; };
+    if (this.talkSpot && !p.isPolice) {
+      const t = this.talkSpot; this.talkSpot = null;
+      if (Math.hypot(t.x - fx, t.z - fz) < maxD) { put(t.x, t.z, t.heading); p.baseActivity = 'talk'; p.stayTimer = 60; return; }
+    }
+    const idle = !p.isPolice && Math.random() < 0.4, act = Math.random();
+    if (idle && act < 0.22 && this.city) {
+      const free = this.city.benches.filter((b) => { const d = Math.hypot(b[0] - fx, b[2] - fz); return d > minD && d < maxD && (anyView || !this.inView(b[0], b[2], b[1])) && !this.peds.some((q) => q !== p && Math.hypot(q.x - b[0], q.z - b[2]) < 1.2); });
+      if (free.length) { const b = free[Math.floor(Math.random() * free.length)]; put(b[0] + Math.sin(b[3]) * 0.1, b[2] + Math.cos(b[3]) * 0.1, b[3]); p.y = b[1]; p.baseActivity = 'sit'; p.stayTimer = 90; return; }
+    }
+    for (let k = 0; k < 24 && ids.length; k++) {
+      const id = ids[Math.floor(Math.random() * ids.length)], e = g.edges[id]; if (e.len < 9) continue;
+      const d = id * 2 + (Math.random() < 0.5 ? 1 : 0), s = 3 + Math.random() * (e.len - 6), side = this.pedSide(id), q = g.sample(d, s, side, _gp), dist = Math.hypot(q.x - fx, q.z - fz);
+      if (dist < minD || dist > maxD || (oujda && q.z > 600 && (oujda.solids.heightAt(q.x, q.z) > 0 || oujda.surfaceAt(q.x, q.z) === 'water'))) continue;
+      if (!anyView && dist < 95 && this.inView(q.x, q.z, groundHeightAt(q.x, q.z))) continue;
+      const along = Math.atan2(q.dx, q.dz), toRoad = Math.atan2(q.dz, -q.dx);
+      put(q.x, q.z, along); p.side = side; p.track = { d, s, next: -1 };
+      if (!idle) { p.baseActivity = act < 0.12 ? 'phone' : act < 0.22 ? 'call' : act < 0.36 && !p.isPolice ? 'carry' : 'none'; return; }
+      p.stayTimer = 30 + Math.random() * 60;
+      if (act < 0.5 && oujda && q.z > 600) {                               // back against a wall
+        const wx = -Math.sin(toRoad), wz = -Math.cos(toRoad);
+        for (let m = 0.4; m < 6; m += 0.2) if (oujda.solids.heightAt(p.x + wx * m, p.z + wz * m) > 2.2) { put(p.x + wx * (m - 0.32), p.z + wz * (m - 0.32), toRoad); p.baseActivity = 'lean'; return; }
+      }
+      if (act < 0.8) { p.heading = along + Math.PI / 2; p.baseActivity = 'talk'; this.talkSpot = { x: p.x + Math.sin(p.heading) * 1.05, z: p.z + Math.cos(p.heading) * 1.05, heading: p.heading + Math.PI }; return; }
+      p.heading = toRoad; p.baseActivity = act < 0.88 ? 'phone' : act < 0.95 ? 'call' : 'dance'; return;
+    }
+  }
+  /** Distance of the walking line from the middle of the road. */
+  private pedSide(edge: number) {
+    const e = this.roads.edges[edge];
+    if (edge >= this.solarisRoads.firstEdge) return e.width / 2 + 2 + Math.random() * 0.7;
+    if (e.name === 'Route de Saïdia' && e.width === 14) return 7.9;
+    return e.speed <= 6 ? (Math.random() - 0.3) * (e.width / 2 - 0.8) : e.width / 2 + 1.55 + Math.random() * 0.6;
+  }
+
+  /** Bystander reaction to gunfire, explosions or a car coming at them. */
+  private scare(p: PedEntity) {
+    if (p.isPolice || p.fleeing || p.cowerTimer > 0 || p.koTimer > 0) return;
+    p.stayTimer = 0; p.baseActivity = 'none'; p.handsUpTimer = 0; p.track = null;
+    if (Math.random() < 0.3) p.cowerTimer = 5 + Math.random() * 5; else p.fleeing = true;
+  }
+
+  private stepBystander(p: PedEntity, dt: number, distPlayer: number, focusX: number, focusZ: number) {
+    const g = this.roads;
+    let speed = 0, activity: Activity = 'none', want = p.heading;
+    // jump out of the way of a fast car
+    const car = this.activeVehicle;
+    if (car && car.kind !== 'helicopter' && Math.abs(car.speed) > 7 && distPlayer < 17 && !p.fleeing) {
+      const sg = Math.sign(car.speed), fx = Math.sin(car.heading) * sg, fz = Math.cos(car.heading) * sg, dx = p.x - car.x, dz = p.z - car.z, side = dx * fz - dz * fx;
+      if (dx * fx + dz * fz > 0 && Math.abs(side) < 2.3) { p.fleeing = true; p.stayTimer = 0; p.heading = Math.atan2(fz * (side >= 0 ? 1 : -1), -fx * (side >= 0 ? 1 : -1)); p.track = null; }
+    }
+    if (p.cowerTimer > 0) { p.cowerTimer -= dt; activity = 'cower'; if (p.cowerTimer <= 0 && distPlayer < 25) p.fleeing = true; }
+    else if (p.handsUpTimer > 0) { p.handsUpTimer -= dt; activity = 'handsup'; want = Math.atan2(focusX - p.x, focusZ - p.z); if (p.handsUpTimer <= 0) p.fleeing = true; }
+    else if (p.fleeing) {
+      speed = 5.4 + p.speed * 0.6; p.track = null;
+      if (p.stuckTime <= 0) want = lerpAngle(p.heading, Math.atan2(p.x - focusX, p.z - focusZ), Math.min(1, 2.5 * dt)); else p.stuckTime = Math.max(0, p.stuckTime - dt);
+      if (distPlayer > 62) p.fleeing = false;
+    } else if (p.stayTimer > 0) {
+      p.stayTimer -= dt; activity = p.baseActivity;
+      if (p.stayTimer <= 0) p.baseActivity = 'none';
+    } else {
+      activity = p.baseActivity === 'talk' || p.baseActivity === 'sit' || p.baseActivity === 'lean' || p.baseActivity === 'dance' ? 'none' : p.baseActivity;
+      if (!p.track) { p.track = trackAt(g, p.x, p.z, p.heading, Math.random); if (p.track) { const e = g.edges[p.track.d >> 1], q = g.sample(p.track.d, p.track.s, 0, _gp); p.side = this.pedSide(p.track.d >> 1); if (Math.random() < 0.5 && !e.oneway && (p.x - q.x) * -q.dz + (p.z - q.z) * q.dx < 0) { p.track.d ^= 1; p.track.s = e.len - p.track.s; } } }
+      const t = p.track;
+      if (t) {
+        const e = g.edges[t.d >> 1], q = g.sample(t.d, t.s, p.side, _gp), dx = q.x - p.x, dz = q.z - p.z, d = Math.hypot(dx, dz);
+        speed = p.speed; want = Math.atan2(dx, dz);
+        if (d < 2.4) t.s += p.speed * 1.35 * dt;
+        p.stuckTime = d > 3.4 ? p.stuckTime + dt * 0.4 : Math.max(0, p.stuckTime - dt);
+        if (d > 22) p.track = null;
+        else {
+          const outs = g.nodes[g.end(t.d)].out;
+          if (t.next < 0) { const o = outs.filter((n) => n >> 1 !== t.d >> 1); t.next = o.length ? o[Math.floor(Math.random() * o.length)] : t.d ^ 1; }
+          const ne = g.edges[t.next >> 1], cut = Math.min(e.len * 0.45, ne.width / 2 + 1.6);
+          if (t.s > e.len - cut) { const side = this.pedSide(t.next >> 1); p.track = { d: t.next, s: Math.min(ne.len * 0.45, e.width / 2 + 1.6), next: -1 }; p.side = side; }
+        }
       }
     }
-    if (nearRx === null) return;
-    for (const rz of EW_ROAD_COORDS) {
-      if (Math.abs(v.z - rz) < 6.2) {
-        nearRz = rz;
-        break;
+    if (activity !== 'none' && speed === 0 && activity !== 'handsup') want = p.heading;
+    p.heading = speed > 3 ? want : lerpAngle(p.heading, want, 1 - Math.exp(-6 * dt));
+    if (speed > 0) {
+      const bx = p.x, bz = p.z;
+      p.x += Math.sin(p.heading) * speed * dt; p.z += Math.cos(p.heading) * speed * dt;
+      const c = this.hitWorld(p.x, p.z, 0.36, 0, 0, p.y);
+      if (c.hit) {
+        p.x = c.x; p.z = c.z;
+        if (p.fleeing) {                                                    // run along the wall
+          const tx = -c.normalZ, tz = c.normalX, s = tx * Math.sin(p.heading) + tz * Math.cos(p.heading) >= 0 ? 1 : -1;
+          p.heading = Math.atan2(tx * s + c.normalX * 0.25, tz * s + c.normalZ * 0.25); p.stuckTime = 0.8;
+        }
       }
+      p.y = groundHeightAt(p.x, p.z);
+      if (p.y < -0.6) { p.x = bx; p.z = bz; p.y = groundHeightAt(bx, bz); p.heading += Math.PI; p.track = null; }
+      speed = Math.min(speed, Math.hypot(p.x - bx, p.z - bz) / Math.max(dt, 1e-4) + 0.2);
     }
-    if (nearRz === null) return;
+    p.rig.activity = activity;
+    this.posePed(p, p.fleeing ? 'sprint' : speed > 0.2 ? 'walk' : 'idle', speed, dt, distPlayer);
+  }
 
-    const atOuterEdge = Math.abs(nearRx) >= 264 || nearRz <= -176 || nearRz >= 264;
-    const hash = Math.abs(Math.sin(v.x * 12.9 + v.z * 78.2 + this.elapsed));
-    if (!atOuterEdge && hash > 0.34) {
-      v.aiTurnCooldown = 3.5;
-      return;
+  private posePed(p: PedEntity, locomotion: LocomotionState, speed: number, dt: number, dist: number) {
+    p.rig.root.visible = dist < 135;
+    p.rig.root.position.set(p.x, p.y, p.z); p.rig.root.rotation.y = p.heading;
+    if (dist > 135) return;
+    const every = dist > 80 ? 4 : dist > 42 ? 2 : 1;                         // far people animate at a lower rate
+    p.stridePhase += dt;
+    this.pedFrame = (this.pedFrame + 1) % 4096;
+    if (every > 1 && this.pedFrame % every !== 0) return;
+    p.rig.setMotionContext({ locomotion, horizSpeed: speed, forwardNorm: 1, strafeNorm: 0, turnRate: 0, accelLean: 0, aiming: false, crouching: false, recoil: 0, verticalVelocity: 0, rollProgress: 0, slideProgress: 0, vaultProgress: 0, knockdownProgress: 0 });
+    p.rig.applyPose(NEUTRAL_POSE, Math.min(0.12, p.stridePhase)); p.stridePhase = 0;
+  }
+  private pedFrame = 0;
+
+  // ------------------------------------------------------------------ police routing
+  /** Next point on the road towards the suspect when buildings are in the way; null = go straight for them. */
+  private chaseWaypoint(v: VehicleEntity, fx: number, fz: number, dist: number, dt: number): { x: number; z: number; speed: number } | null {
+    v.routeTimer -= dt;
+    if (!oujda || Math.max(v.z, fz) < 300 || v.policeRole === 'roadblock' || dist < 14) { v.route = null; return null; }
+    if (dist < 75 && clearFraction(v.x, v.y + 1, v.z, fx, v.y + 1, fz) >= 1) { v.route = null; return null; }
+    if (!v.route || v.routeTimer <= 0) { v.routeTimer = 1.3 + Math.random() * 0.6; v.route = this.roads.route(v.x, v.z, fx, fz); }
+    const p = v.route?.pts; if (!p || p.length < 4) return null;
+    let best = Infinity, seg = 0, k = 0;
+    for (let i = 0; i < Math.min(p.length / 2 - 1, 24); i++) {
+      const ax = p[i * 2], az = p[i * 2 + 1], bx = p[i * 2 + 2] - ax, bz = p[i * 2 + 3] - az, u = Math.max(0, Math.min(1, ((v.x - ax) * bx + (v.z - az) * bz) / (bx * bx + bz * bz || 1))), d = Math.hypot(v.x - ax - bx * u, v.z - az - bz * u);
+      if (d < best - 0.3) { best = d; seg = i; k = u; }
     }
-
-    const turnSign: -1 | 1 = nearRx >= 264 || nearRz >= 264 ? -1 : nearRx <= -264 || nearRz <= -176 ? 1 : hash > 0.17 ? 1 : -1;
-    const snappedBase = Math.round(v.heading / (Math.PI * 0.5)) * (Math.PI * 0.5);
-    const nextH = snappedBase + turnSign * (Math.PI * 0.5);
-
-    v.aiTargetHeading = nextH;
-    v.aiTurnDir = turnSign;
-    v.aiTurnCooldown = 5.2;
+    const walk = (left: number) => {
+      let i = seg, u = k;
+      for (; i < p.length / 2 - 1; i++, u = 0) { const l = Math.hypot(p[i * 2 + 2] - p[i * 2], p[i * 2 + 3] - p[i * 2 + 1]), r = l * (1 - u); if (left <= r) { const w = u + left / (l || 1); return { x: p[i * 2] + (p[i * 2 + 2] - p[i * 2]) * w, z: p[i * 2 + 1] + (p[i * 2 + 3] - p[i * 2 + 1]) * w }; } left -= r; }
+      return { x: p[p.length - 2], z: p[p.length - 1] };
+    };
+    const a = walk(6 + v.speed * 0.4), b = walk(14 + v.speed * 1.25), h = Math.atan2(b.x - a.x, b.z - a.z) - v.heading, bend = Math.abs(Math.atan2(Math.sin(h), Math.cos(h)));
+    return { ...a, speed: bend < 0.22 ? 27 : bend < 0.5 ? 17 : bend < 0.9 ? 11 : 7.5 };
   }
 
   private updateTrafficAndPeds(dt: number) {
@@ -3605,6 +3592,11 @@ export class Gta7GameEngine {
       if (this.vehicleEntry && this.vehicleEntry.vehicle === v) {
         continue;
       }
+
+      const far = Math.hypot(v.x - focusX, v.z - focusZ);
+      v.rig.root.visible = far < 330 || this.gameState === 'title';
+      if (v.driverRig) v.driverRig.root.visible = far < 60;
+      if (v.passengerRig) v.passengerRig.root.visible = far < 60;
 
       if (v.kind === 'helicopter') {
         if (v.rig.mainRotor && v.rotorRpm > 0.01) {
@@ -3660,9 +3652,8 @@ export class Gta7GameEngine {
         v.rig.sirenRedMat.emissiveIntensity = activePursuit && sirenFlash ? 3.2 : 0.25;
         v.rig.sirenBlueMat.emissiveIntensity = activePursuit && !sirenFlash ? 3.2 : 0.25;
       }
-      if (v.driverRig) {
-        v.driverRig.setSeatedPose(v.steerAngle);
-      }
+      if (v.driverRig && far < 60) v.driverRig.setSeatedPose(v.steerAngle);
+      if (v.passengerRig && far < 40) v.passengerRig.setSeatedPose(v.steerAngle, false);
 
       const speedSq = v.vx * v.vx + v.vz * v.vz;
       if (v.stunTimer > 0 || (!v.isTraffic && !v.isPolice && (speedSq > 0.015 || Math.abs(v.angularVel) > 0.015))) {
@@ -3688,10 +3679,10 @@ export class Gta7GameEngine {
         v.angularVel = kin.angularVel;
         v.steerAngle = kin.steerAngle;
 
-        v.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.x + v.vx * dt));
-        v.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.z + v.vz * dt));
+        v.x = limitX(v.x + v.vx * dt, v.z);
+        v.z = limitZ(v.z + v.vz * dt);
 
-        const col = resolveCircleAABB(v.x, v.z, 2.15, this.layout.colliders, v.vx, v.vz, v.y);
+        const col = collideCar(this.layout.colliders, v);
         if (col.hit) {
           v.x = col.x;
           v.z = col.z;
@@ -3708,7 +3699,7 @@ export class Gta7GameEngine {
         v.y = groundHeightAt(v.x, v.z);
         v.bodyPitch += (kin.bodyPitch - v.bodyPitch) * (1 - Math.exp(-8 * dt));
         v.bodyRoll += (kin.bodyRoll - v.bodyRoll) * (1 - Math.exp(-8 * dt));
-        v.wheelSpin += (v.speed / 0.38) * dt;
+        v.wheelSpin += (v.speed / v.wheelR) * dt;
         for (const pivot of v.rig.frontSteerPivots) pivot.rotation.y = -v.steerAngle;
         for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
         v.rig.brakeLightMat.emissiveIntensity = v.stunTimer > 0 ? 2.4 : 0.45;
@@ -3739,6 +3730,13 @@ export class Gta7GameEngine {
         let desiredHeading = cmd.desiredHeading;
         let targetSpd = cmd.targetSpeed;
         let braking = cmd.braking;
+        v.track = null;
+        const way = this.chaseWaypoint(v, focusX, focusZ, distToSuspect, dt);
+        if (way) {
+          desiredHeading = Math.atan2(way.x - v.x, way.z - v.z);
+          targetSpd = way.speed;
+          braking = v.speed > targetSpd + 5;
+        }
 
         const fwdX = Math.sin(v.heading);
         const fwdZ = Math.cos(v.heading);
@@ -3774,6 +3772,12 @@ export class Gta7GameEngine {
           throttle = Math.min(1, (targetSpd - v.speed) / 10);
         }
 
+        // wedged against something: back out, then try again
+        v.blockedTime = Math.abs(v.speed) < 1.2 && distToSuspect > 13 && v.policeRole !== 'roadblock' ? v.blockedTime + dt : Math.max(0, v.blockedTime - dt * 3);
+        if (v.blockedTime > 1.8) { v.blockedTime = 0; v.detour = 1.3; }
+        const backing = v.detour > 0;
+        if (backing) { v.detour -= dt; throttle = -1; policeHandbrake = false; }
+
         const kin = stepVehicleRigidDrive({
           vx: v.vx,
           vz: v.vz,
@@ -3781,7 +3785,7 @@ export class Gta7GameEngine {
           angularVel: v.angularVel,
           steerAngle: v.steerAngle,
           throttle,
-          steerInput,
+          steerInput: backing ? -steerInput : steerInput,
           handbrake: policeHandbrake,
           nitro: false,
           maxSpeed: Math.max(12, targetSpd),
@@ -3797,10 +3801,10 @@ export class Gta7GameEngine {
         v.angularVel = kin.angularVel;
         v.steerAngle = kin.steerAngle;
 
-        v.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.x + v.vx * dt));
-        v.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, v.z + v.vz * dt));
+        v.x = limitX(v.x + v.vx * dt, v.z);
+        v.z = limitZ(v.z + v.vz * dt);
 
-        const col = resolveCircleAABB(v.x, v.z, 2.2, this.layout.colliders, v.vx, v.vz, v.y);
+        const col = collideCar(this.layout.colliders, v);
         if (col.hit) {
           v.x = col.x;
           v.z = col.z;
@@ -3815,7 +3819,7 @@ export class Gta7GameEngine {
         v.y = groundHeightAt(v.x, v.z);
         v.bodyPitch += (kin.bodyPitch - v.bodyPitch) * (1 - Math.exp(-8 * dt));
         v.bodyRoll += (kin.bodyRoll - v.bodyRoll) * (1 - Math.exp(-8 * dt));
-        v.wheelSpin += (v.speed / 0.38) * dt;
+        v.wheelSpin += (v.speed / v.wheelR) * dt;
         for (const pivot of v.rig.frontSteerPivots) pivot.rotation.y = -v.steerAngle;
         for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
         v.rig.brakeLightMat.emissiveIntensity = braking || throttle < -0.15 ? 2.8 : 0.45;
@@ -3846,99 +3850,7 @@ export class Gta7GameEngine {
         continue;
       }
 
-      this.tryTrafficIntersectionTurn(v, dt);
-
-      let hDiff = v.aiTargetHeading - v.heading;
-      while (hDiff > Math.PI) hDiff -= Math.PI * 2;
-      while (hDiff < -Math.PI) hDiff += Math.PI * 2;
-      if (Math.abs(hDiff) > 0.01) {
-        v.heading += hDiff * (1 - Math.exp(-4.2 * dt));
-      } else {
-        v.aiTurnDir = 0;
-        const fwdX = Math.sin(v.heading);
-        const fwdZ = Math.cos(v.heading);
-        if (Math.abs(fwdZ) > 0.85) {
-          const nearRoadX = NS_ROAD_COORDS.reduce((best, r) => (Math.abs(r - v.x) < Math.abs(best - v.x) ? r : best), 0);
-          const idealX = fwdZ > 0 ? nearRoadX - 4.4 : nearRoadX + 4.4;
-          v.x += (idealX - v.x) * (1 - Math.exp(-2.2 * dt));
-        } else if (Math.abs(fwdX) > 0.85) {
-          const nearRoadZ = EW_ROAD_COORDS.reduce((best, r) => (Math.abs(r - v.z) < Math.abs(best - v.z) ? r : best), 0);
-          const idealZ = fwdX > 0 ? nearRoadZ + 4.4 : nearRoadZ - 4.4;
-          v.z += (idealZ - v.z) * (1 - Math.exp(-2.2 * dt));
-        }
-      }
-
-      if (v.rig.blinkerLeftMat) {
-        v.rig.blinkerLeftMat.emissiveIntensity = v.aiTurnDir > 0 && blinkFlash ? 2.4 : 0.06;
-      }
-      if (v.rig.blinkerRightMat) {
-        v.rig.blinkerRightMat.emissiveIntensity = v.aiTurnDir < 0 && blinkFlash ? 2.4 : 0.06;
-      }
-
-      const fwdX = Math.sin(v.heading);
-      const fwdZ = Math.cos(v.heading);
-      const rightX = Math.cos(v.heading);
-      const rightZ = -Math.sin(v.heading);
-
-      let blockedAhead = this.shouldTrafficStopForRedLight(v);
-      const pDx = focusX - v.x;
-      const pDz = focusZ - v.z;
-      const pAhead = pDx * fwdX + pDz * fwdZ;
-      const pSide = Math.abs(pDx * rightX + pDz * rightZ);
-      if (pAhead > 0 && pAhead < 14 && pSide < 3.2) {
-        blockedAhead = true;
-      }
-      if (!blockedAhead) {
-        for (const other of this.vehicles) {
-          if (other === v || other.kind === 'helicopter') continue;
-          const odx = other.x - v.x;
-          const odz = other.z - v.z;
-          const ahead = odx * fwdX + odz * fwdZ;
-          const side = Math.abs(odx * rightX + odz * rightZ);
-          if (ahead > 0 && ahead < 13.5 && side < 2.7) {
-            blockedAhead = true;
-            break;
-          }
-        }
-      }
-
-      const prevSpd = v.speed;
-      const targetSpd = blockedAhead ? 0 : Math.abs(hDiff) > 0.25 ? 8.5 : 13.2;
-      const accelRate = blockedAhead ? 7.2 : 3.4;
-      v.speed += (targetSpd - v.speed) * (1 - Math.exp(-accelRate * dt));
-      v.angularVel *= Math.exp(-6 * dt);
-      v.heading += v.angularVel * dt;
-      v.vx = Math.sin(v.heading) * v.speed;
-      v.vz = Math.cos(v.heading) * v.speed;
-
-      v.x += v.vx * dt;
-      v.z += v.vz * dt;
-
-      if (v.x > 274 || v.x < -274 || v.z > 274 || v.z < -188) {
-        v.heading += Math.PI;
-        v.aiTargetHeading = v.heading;
-        v.x = Math.max(-268, Math.min(268, v.x));
-        v.z = Math.max(-182, Math.min(268, v.z));
-      }
-
-      const col = resolveCircleAABB(v.x, v.z, 2.15, this.layout.colliders, v.vx, v.vz, v.y);
-      if (col.hit) {
-        v.x = col.x;
-        v.z = col.z;
-        v.speed *= 0.25;
-        v.heading += Math.PI * 0.5;
-        v.aiTargetHeading = v.heading;
-      }
-
-      const longAccel = (v.speed - prevSpd) / Math.max(dt, 0.001);
-      const targetPitch = Math.max(-0.07, Math.min(0.07, -longAccel * 0.0028));
-      v.bodyPitch += (targetPitch - v.bodyPitch) * (1 - Math.exp(-8 * dt));
-      v.bodyRoll *= Math.exp(-8 * dt);
-
-      v.y = groundHeightAt(v.x, v.z);
-      v.wheelSpin += (v.speed / 0.38) * dt;
-      for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
-      v.rig.brakeLightMat.emissiveIntensity = blockedAhead ? 2.4 : 0.45;
+      if (far < 420) this.driveTraffic(v, dt, blinkFlash);
     }
 
     for (const ped of this.peds) {
@@ -3977,13 +3889,15 @@ export class Gta7GameEngine {
           vaultProgress: 0,
           knockdownProgress: ped.knockdownProgress,
         });
+        ped.rig.activity = 'none';
         ped.rig.applyPose(koPose, dt);
         ped.rig.root.position.set(ped.x, ped.y, ped.z);
 
         if (ped.koTimer <= 0) {
           ped.hp = ped.maxHp;
           ped.knockdownProgress = 0;
-          ped.fleeing = false;
+          ped.fleeing = !ped.isPolice;
+          ped.track = null;
         }
         continue;
       }
@@ -3994,6 +3908,9 @@ export class Gta7GameEngine {
       if (ped.isPolice && this.wanted.stars >= 1 && this.gameState === 'playing') {
         const aimAngle = Math.atan2(focusX - ped.x, focusZ - ped.z);
         ped.heading = aimAngle;
+        ped.rig.root.visible = true;
+        ped.rig.activity = 'none';
+        ped.track = null;
         let moveSpd = 0;
         let strafeVal = 0;
 
@@ -4030,13 +3947,13 @@ export class Gta7GameEngine {
               : Math.max(1.05, 2.05 - this.wanted.stars * 0.18);
             ped.rig.triggerMuzzleFlash();
             this.sound.playGunshot(ped.isSwat);
-            if (distPlayer < 38) {
+            if (distPlayer < 38 && clearFraction(ped.x, ped.y + 1.4, ped.z, focusX, this.py + 1.2, focusZ) >= 1) {
               this.damagePlayer(this.activeVehicle ? (ped.isSwat ? 6 : 4) : ped.isSwat ? 11 : 8);
             }
           }
         }
 
-        const col = resolveCircleAABB(ped.x, ped.z, 0.5, this.layout.colliders);
+        const col = this.hitWorld(ped.x, ped.z, 0.42, 0, 0, ped.y);
         ped.x = col.x;
         ped.z = col.z;
         ped.y = groundHeightAt(ped.x, ped.z);
@@ -4082,60 +3999,12 @@ export class Gta7GameEngine {
 
       if (ped.laserLine) ped.laserLine.visible = false;
 
-      if (ped.fleeing) {
-        ped.heading = Math.atan2(ped.x - focusX, ped.z - focusZ);
-        if (distPlayer > 68) ped.fleeing = false;
-      }
-      const spd = ped.fleeing ? 6.4 : ped.speed;
-      ped.x += Math.sin(ped.heading) * spd * dt;
-      ped.z += Math.cos(ped.heading) * spd * dt;
-
-      if (Math.abs(ped.x) > 250 || Math.abs(ped.z) > 272) {
-        ped.heading += Math.PI;
-      }
-      const col = resolveCircleAABB(ped.x, ped.z, 0.5, this.layout.colliders);
-      if (col.hit) {
-        ped.x = col.x;
-        ped.z = col.z;
-        ped.heading += Math.PI * 0.5;
-      }
-      ped.y = groundHeightAt(ped.x, ped.z);
-      ped.stridePhase += (spd / 1.5) * Math.PI * 2 * dt;
-
-      const civLoco: LocomotionState = ped.fleeing ? 'sprint' : 'walk';
-      const pose = computeHumanoidPose({
-        locomotion: civLoco,
-        stridePhase: ped.stridePhase,
-        speedNorm: ped.fleeing ? 0.85 : 0.28,
-        turnRate: 0,
-        breathTime: this.elapsed,
-        aiming: false,
-        recoil: 0,
-        meleeProgress: 0,
-        rollProgress: 0,
-        landCompression: 0,
-        verticalVelocity: 0,
-      });
-      ped.rig.setMotionContext({
-        locomotion: civLoco,
-        horizSpeed: spd,
-        forwardNorm: 1,
-        strafeNorm: 0,
-        turnRate: 0,
-        accelLean: 0,
-        aiming: false,
-        crouching: false,
-        recoil: 0,
-        verticalVelocity: 0,
-        rollProgress: 0,
-        slideProgress: 0,
-        vaultProgress: 0,
-        knockdownProgress: 0,
-      });
-      ped.rig.applyPose(pose, dt);
-      ped.rig.root.position.set(ped.x, ped.y, ped.z);
-      ped.rig.root.rotation.y = ped.heading;
+      this.stepBystander(ped, dt, distPlayer, focusX, focusZ);
     }
+  }
+
+  private hitWorld(x: number, z: number, r: number, vx = 0, vz = 0, y = 0): CircleCollisionResult {
+    return collideWorld(this.layout.colliders, x, z, r, vx, vz, y);
   }
 
   private resolveAllVehicleCollisions(_dt: number) {
@@ -4154,17 +4023,17 @@ export class Gta7GameEngine {
           const res = resolveVehicleOBBCollision(a, b);
           if (!res.hit) continue;
 
-          a.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, a.x));
-          a.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, a.z));
-          b.x = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, b.x));
-          b.z = Math.max(-WORLD_HALF, Math.min(WORLD_HALF, b.z));
+          a.x = limitX(a.x, a.z);
+          a.z = limitZ(a.z);
+          b.x = limitX(b.x, b.z);
+          b.z = limitZ(b.z);
 
-          const colA = resolveCircleAABB(a.x, a.z, 2.05, this.layout.colliders, a.vx, a.vz, a.y);
+          const colA = collideCar(this.layout.colliders, a);
           if (colA.hit) {
             a.x = colA.x;
             a.z = colA.z;
           }
-          const colB = resolveCircleAABB(b.x, b.z, 2.05, this.layout.colliders, b.vx, b.vz, b.y);
+          const colB = collideCar(this.layout.colliders, b);
           if (colB.hit) {
             b.x = colB.x;
             b.z = colB.z;
@@ -4317,10 +4186,14 @@ export class Gta7GameEngine {
       if (v.kind === 'helicopter') continue;
       const damageSag = v.health < 45 ? (45 - v.health) * 0.0012 : 0;
       v.rig.root.position.set(v.x, v.y, v.z);
+      v.rig.root.rotation.order = 'YXZ';
       v.rig.root.rotation.y = v.heading;
+      const fx = Math.sin(v.heading) * v.halfL * 0.6, fz = Math.cos(v.heading) * v.halfL * 0.6;
+      const slope = v.grounded && Math.hypot(v.x - this.px, v.z - this.pz) < 160 ? -Math.atan2(groundHeightAt(v.x + fx, v.z + fz, v.y) - groundHeightAt(v.x - fx, v.z - fz, v.y), v.halfL * 1.2) : 0;
+      v.rig.root.rotation.x += (Math.max(-0.5, Math.min(0.5, slope)) - v.rig.root.rotation.x) * 0.25;
       v.rig.bodyGroup.rotation.x = v.bodyPitch + damageSag;
       v.rig.bodyGroup.rotation.z = v.bodyRoll + damageSag * 0.65;
-      const groundAtV = groundHeightAt(v.x, v.z);
+      const groundAtV = groundHeightAt(v.x, v.z, v.y);
       v.rig.contactShadow.position.y = Math.max(0.03, groundAtV - v.y + 0.03);
 
       if (v === this.activeVehicle) {
@@ -4494,8 +4367,9 @@ export class Gta7GameEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    let dist = inCar ? (isHeli ? 14.5 : 8.2) : this.rightMouseDown ? 2.95 : 5.1;
-    let heightOff = inCar ? (isHeli ? 5.2 : 2.9) : 1.22;
+    const long = inCar ? this.activeVehicle!.halfL : 0;
+    let dist = inCar ? (isHeli ? 14.5 : 4.9 + long * 1.45) : this.rightMouseDown ? 2.95 : 5.1;
+    let heightOff = inCar ? (isHeli ? 5.2 : 2.9 + Math.max(0, long - 2.6) * 0.55) : 1.22;
     if (this.cameraMode === 'cinematic') {
       dist *= 1.45;
       heightOff *= 1.35;
@@ -4524,6 +4398,14 @@ export class Gta7GameEngine {
     this.camPos.x += (desiredX - this.camPos.x) * alpha;
     this.camPos.y += (desiredY - this.camPos.y) * alpha;
     this.camPos.z += (desiredZ - this.camPos.z) * alpha;
+    if (!(this.cameraMode === 'hood' && inCar)) {
+      // never look through a building: pull in front of the wall
+      const free = clearFraction(tx, ty + 0.3, tz, this.camPos.x, this.camPos.y, this.camPos.z);
+      if (free < 1) {
+        const f = Math.max(0.12, free - 0.35 / Math.max(1, Math.hypot(this.camPos.x - tx, this.camPos.z - tz)));
+        this.camPos.set(tx + (this.camPos.x - tx) * f, ty + 0.3 + (this.camPos.y - ty - 0.3) * f, tz + (this.camPos.z - tz) * f);
+      }
+    }
 
     const lookForward = this.cameraMode === 'hood' && inCar ? 18 : !inCar ? 12 : 2.5;
     const lookX = tx + Math.sin(this.camYaw) * lookForward;
@@ -4556,7 +4438,7 @@ export class Gta7GameEngine {
 
     let interactPrompt: string | null = null;
     if (!this.activeVehicle && !this.vehicleEntry) {
-      const near = this.findNearestVehicle(8.2);
+      const near = this.findNearestVehicle(5.4);
       if (near) {
         interactPrompt = near.kind === 'helicopter' ? `[E] Fly ${near.name}` : `[E] Drive ${near.name}`;
       }
@@ -4570,7 +4452,7 @@ export class Gta7GameEngine {
 
     const blips: MinimapBlip[] = [];
     for (const v of this.vehicles) {
-      if (v === this.activeVehicle || v.destroyed) continue;
+      if (v === this.activeVehicle || v.destroyed || (Math.hypot(v.x - focusX, v.z - focusZ) > 520 && v.kind !== 'helicopter') || (v.parkedCar && !v.hasDriver)) continue;
       blips.push({
         x: v.x,
         z: v.z,
@@ -4617,7 +4499,7 @@ export class Gta7GameEngine {
     if (this.activeMission && this.activeMission.checkpoints[this.checkpointIndex]) {
       const cp = this.activeMission.checkpoints[this.checkpointIndex];
       blips.push({ x: cp.x, z: cp.z, kind: 'mission' });
-      missionDistanceM = Math.round(Math.hypot(cp.x - focusX, cp.z - focusZ));
+      missionDistanceM = this.gps.route && !this.gps.target?.custom ? Math.round(this.gps.route.length - this.gps.done) : Math.round(Math.hypot(cp.x - focusX, cp.z - focusZ));
     }
 
     const speedKmh = this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0;
@@ -4684,6 +4566,8 @@ export class Gta7GameEngine {
       playerZ: focusZ,
       playerHeading: this.camYaw,
       blips,
+      cityProgress: this.cityProgress,
+      gps: this.gps.snapshot(this.activeVehicle ? Math.abs(this.activeVehicle.speed) : 0),
       stats: { ...this.stats },
     });
   }
@@ -4706,6 +4590,8 @@ export class Gta7GameEngine {
     if (this.envTexture) this.envTexture.dispose();
     if (this.composer) this.composer.dispose();
     disposeRealismMaps();
+    this.city?.dispose();
+    setOujda(null);
     this.sound.dispose();
     this.textures.dispose();
     this.renderer.dispose();

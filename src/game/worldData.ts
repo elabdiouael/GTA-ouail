@@ -1,3 +1,4 @@
+import { bridgeDeck, onBridge, oujda } from './oujda/oujdaWorld';
 import {
   AABBCollider,
   BuildingSpec,
@@ -19,6 +20,8 @@ export const SIDEWALK_WIDTH = 5;
 
 export const NS_ROAD_COORDS = [-352, -264, -88, 0, 88, 176, 264];
 export const EW_ROAD_COORDS = [-176, -88, 0, 88, 176, 264];
+
+export const OUJDA_SPAWN = { x: 201.4, z: 2085.6 }; // Place du 16 Aout, clock tower
 
 export const PLAYER_SPAWN = {
   x: 0,
@@ -46,7 +49,7 @@ export const CUSTOMS_GARAGES: CustomsGarageSpec[] = [
 export const DELIVERABLE_VEHICLES: DeliverableVehicleSpec[] = [
   {
     id: 'del_taxi',
-    name: 'Petit Taxi Solaris (MA)',
+    name: 'Petit Taxi Oujda',
     brand: 'petit_taxi',
     kind: 'taxi',
     price: 1500,
@@ -152,6 +155,14 @@ export const DELIVERABLE_VEHICLES: DeliverableVehicleSpec[] = [
     handling: 3.0,
     tag: 'Quad-Turbo W16 · 280+ KM/H',
   },
+  { id: 'del_grand_taxi', name: 'Grand Taxi 240', brand: 'grand_taxi', kind: 'taxi', price: 2500, colorHex: 0xe9e4d4, maxSpeed: 47, accel: 16, handling: 2.7, tag: 'Six Seats, One Legend' },
+  { id: 'del_scooter', name: 'Mobylette', brand: 'scooter', kind: 'moto', price: 600, colorHex: 0xa01818, maxSpeed: 30, accel: 15, handling: 3.9, tag: 'Fits Every Medina Alley' },
+  { id: 'del_triporteur', name: 'Triporteur', brand: 'triporteur', kind: 'moto', price: 900, colorHex: 0x1d5fa8, maxSpeed: 21, accel: 9, handling: 2.6, tag: 'Souk Delivery Workhorse' },
+  { id: 'del_pickup', name: 'Pickup 4x4', brand: 'pickup', kind: 'pickup', price: 6000, colorHex: 0xa9adb3, maxSpeed: 50, accel: 20, handling: 2.6, tag: 'Eastern Plateau Hauler' },
+  { id: 'del_van', name: 'Fourgonnette', brand: 'van', kind: 'van', price: 4500, colorHex: 0xf2f3f4, maxSpeed: 44, accel: 15, handling: 2.4, tag: 'Panel Van' },
+  { id: 'del_bus', name: 'Toubis Oujda', brand: 'bus', kind: 'bus', price: 14000, colorHex: 0x1f6f4a, maxSpeed: 32, accel: 9, handling: 1.5, tag: 'Eleven Metres of City Bus' },
+  { id: 'del_truck', name: 'Camion', brand: 'truck', kind: 'truck', price: 11000, colorHex: 0x2f6f9f, maxSpeed: 34, accel: 10, handling: 1.8, tag: 'Heavy Cargo Truck' },
+  { id: 'del_bugatti', name: 'Bugatti Chiron', brand: 'bugatti', kind: 'hypercar', price: 40000, colorHex: 0x0e54c4, maxSpeed: 78, accel: 35, handling: 3.0, tag: 'W16 Top Speed Record' },
 ];
 
 export const DISTRICTS: DistrictInfo[] = [
@@ -313,6 +324,47 @@ export const MISSIONS: MissionDef[] = [
     reward: 85000,
     wantedOnStart: 3,
   },
+  {
+    id: 'oujda_rallye',
+    title: 'Rallye dyal Oujda',
+    objective: 'Suivi l GPS: Medina, Gare, Theatre, Stade w rje3 l Place du 16 Aout',
+    type: 'race',
+    checkpoints: [
+      { x: 393.6, y: 0, z: 2529.3, radius: 26 },
+      { x: -530.9, y: 0, z: 2318.6, radius: 18 },
+      { x: -1116.8, y: 0, z: 2573.7, radius: 18 },
+      { x: 1098.5, y: 0, z: 1752.9, radius: 18 },
+      { x: 201.4, y: 0, z: 2085.6, radius: 18 },
+    ],
+    reward: 45000,
+    wantedOnStart: 0,
+  },
+  {
+    id: 'oujda_souk',
+    title: 'Colis dyal Souk El Fellah',
+    objective: 'Jib l colis mn Souk El Fellah w hreb bih l Place Jeddah',
+    type: 'heist',
+    checkpoints: [
+      { x: 1162.6, y: 0, z: 2351.8, radius: 16 },
+      { x: 668.2, y: 0, z: 2429.5, radius: 16 },
+      { x: 128.2, y: 0, z: 1908.2, radius: 18 },
+    ],
+    reward: 60000,
+    wantedOnStart: 2,
+  },
+  {
+    id: 'route_saidia',
+    title: 'Route de Saidia',
+    objective: 'Dwez l qantra bin Solaris w Oujda, mn Place Ziri l Downtown',
+    type: 'race',
+    checkpoints: [
+      { x: -82.4, y: 0, z: 1242.6, radius: 18 },
+      { x: 0, y: 11, z: 470, radius: 16 },
+      { x: 0, y: 0, z: 88, radius: 16 },
+    ],
+    reward: 40000,
+    wantedOnStart: 0,
+  },
 ];
 
 export function mulberry32(seed: number): () => number {
@@ -327,6 +379,11 @@ export function mulberry32(seed: number): () => number {
 }
 
 export function getDistrictAt(x: number, z: number): DistrictInfo {
+  if (oujda && z > 600) {
+    const p = oujda.nearestPlace(x, z);
+    return { id: `oujda:${oujda.places.indexOf(p)}`, name: p.name, subtitle: p.subtitle, spawnX: p.x, spawnZ: p.z, spawnHeading: 0 };
+  }
+  if (oujda && z > 300 && Math.abs(x) < 12) return { id: 'bridge', name: 'Route de Saïdia', subtitle: 'Solaris – Oujda Bridge', spawnX: 0, spawnZ: 470, spawnHeading: 0 };
   if (x >= -78 && x <= -12 && z >= 12 && z <= 76) return DISTRICTS[1]; // Grand Palais Solaris
   if (z < -250) return DISTRICTS[5]; // Observatory Ridge
   if (x < -215 && z > 175) return DISTRICTS[6]; // Solaris Airfield
@@ -375,7 +432,12 @@ export function getRampHeightAt(x: number, z: number): { height: number; ramp: S
   return { height: 0, ramp: null };
 }
 
-export function groundHeightAt(x: number, z: number): number {
+/** Ground height. `fromY` lets a swimmer or a low vehicle pass underneath the bridge instead of landing on its deck. */
+export function groundHeightAt(x: number, z: number, fromY = Infinity): number {
+  if (oujda && oujda.contains(x, z)) {
+    if (!onBridge(x, z) || fromY > bridgeDeck(z) - 3) return oujda.heightAt(x, z);
+    return -6;
+  }
   let base = 0;
 
   const southShore = 318 + Math.sin(x * 0.012) * 18;
@@ -1001,72 +1063,11 @@ export function generateWorldLayout(): WorldLayout {
     },
   ];
 
-  // Smart Right-Hand Lane Traffic Cars (heading 0 = +Z uses rx - 4.4; heading PI = -Z uses rx + 4.4;
-  // heading PI/2 = +X uses rz + 4.4; heading -PI/2 = -X uses rz - 4.4!)
-  const trafficColors = [0xe2e8f0, 0x334155, 0x2563eb, 0x059669, 0x94a3b8, 0xd97706, 0x1e293b, 0x7c2d12];
-  const trafficLanes = [
-    { x: -4.4, z: -152, h: 0 },
-    { x: 4.4, z: 125, h: Math.PI },
-    { x: -4.4, z: -55, h: 0 },
-    { x: 83.6, z: -120, h: 0 },
-    { x: 92.4, z: 136, h: Math.PI },
-    { x: -92.4, z: -135, h: 0 },
-    { x: -83.6, z: 155, h: Math.PI },
-    { x: 171.6, z: -62, h: 0 },
-    { x: 180.4, z: 112, h: Math.PI },
-    { x: 259.6, z: -40, h: 0 },
-    { x: 268.4, z: 140, h: Math.PI },
-    { x: -126, z: 4.4, h: Math.PI * 0.5 },
-    { x: 124, z: -4.4, h: -Math.PI * 0.5 },
-    { x: 36, z: 4.4, h: Math.PI * 0.5 },
-    { x: -140, z: 92.4, h: Math.PI * 0.5 },
-    { x: 132, z: 83.6, h: -Math.PI * 0.5 },
-    { x: -115, z: -83.6, h: Math.PI * 0.5 },
-    { x: 142, z: -92.4, h: -Math.PI * 0.5 },
-    { x: 30, z: 180.4, h: Math.PI * 0.5 },
-    { x: -42, z: 171.6, h: -Math.PI * 0.5 },
-    { x: 40, z: 268.4, h: Math.PI * 0.5 },
-    { x: 205, z: 259.6, h: -Math.PI * 0.5 },
-  ];
-
-  trafficLanes.forEach((lane, idx) => {
-    const isTaxi = idx % 4 === 1;
-    const kind: VehicleKind = isTaxi ? 'taxi' : idx % 5 === 0 ? 'suv' : idx % 4 === 0 ? 'muscle' : 'sedan';
-    const brand: VehicleBrand = isTaxi
-      ? 'petit_taxi'
-      : kind === 'suv'
-      ? 'g63'
-      : kind === 'muscle'
-      ? 'porsche'
-      : 'sedan';
-    const name =
-      brand === 'petit_taxi'
-        ? 'Petit Taxi Solaris'
-        : brand === 'g63'
-        ? 'Mercedes-AMG G63'
-        : brand === 'porsche'
-        ? 'Porsche 911 Carrera'
-        : 'BMW M5 Touring';
-    vehicles.push({
-      id: `traffic_${idx}`,
-      name,
-      kind,
-      brand,
-      x: lane.x,
-      z: lane.z,
-      heading: lane.h,
-      colorHex: isTaxi ? 0xd91b24 : trafficColors[idx % trafficColors.length],
-      maxSpeed: kind === 'muscle' ? 56 : isTaxi ? 54 : 48,
-      accel: isTaxi ? 23 : 19,
-      handling: isTaxi ? 3.2 : 2.5,
-    });
-  });
-
   return {
     buildings,
     colliders,
     vehicles,
-    palms,
+    palms: palms.filter((p) => !(Math.abs(p.x) < 12 && p.z > 270)), // keep the bridge ramp clear
     streetlamps,
     busStops,
     hydrants,

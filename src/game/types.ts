@@ -12,6 +12,11 @@ export type VehicleKind =
   | 'taxi'
   | 'police'
   | 'swat'
+  | 'van'
+  | 'bus'
+  | 'truck'
+  | 'pickup'
+  | 'moto'
   | 'helicopter';
 
 export type VehicleBrand =
@@ -24,6 +29,15 @@ export type VehicleBrand =
   | 'swat_suv'
   | 'petit_taxi'
   | 'sedan'
+  | 'hatch'
+  | 'grand_taxi'
+  | 'pickup'
+  | 'van'
+  | 'minibus'
+  | 'bus'
+  | 'truck'
+  | 'scooter'
+  | 'triporteur'
   | 'h160_heli'
   | 'police_heli';
 
@@ -167,6 +181,20 @@ export interface DeliverableVehicleSpec {
   tag: string;
 }
 
+export interface GpsSnapshot {
+  /** flat x,z polyline; the part before `from` is already driven */
+  route: number[];
+  from: number;
+  targetX: number;
+  targetZ: number;
+  custom: boolean;
+  distanceM: number;
+  etaMin: number;
+  turn: 'left' | 'right' | 'straight' | 'arrive';
+  turnInM: number;
+  street: string;
+}
+
 export interface HudSnapshot {
   gameState: GameState;
   timeOfDay: TimeOfDay;
@@ -220,6 +248,9 @@ export interface HudSnapshot {
   playerZ: number;
   playerHeading: number;
   blips: MinimapBlip[];
+  /** Oujda download progress: 0..1, 1 = ready, -1 = failed */
+  cityProgress: number;
+  gps: GpsSnapshot | null;
   stats: {
     topSpeedKmh: number;
     distanceKm: number;

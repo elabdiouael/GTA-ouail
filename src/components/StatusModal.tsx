@@ -1,3 +1,5 @@
+import { CityMap } from './CityMap';
+import { oujda } from '../game/oujda/oujdaWorld';
 import { useEffect, useState } from 'react';
 import { Car, Compass, Keyboard } from 'lucide-react';
 import { DELIVERABLE_VEHICLES, DISTRICTS, MISSIONS } from '../game/worldData';
@@ -10,6 +12,7 @@ interface StatusModalProps {
   onRespawn: () => void;
   onReturnTitle: () => void;
   onTeleport: (districtId: string) => void;
+  onSetWaypoint: (p: { x: number; z: number } | null) => void;
   onStartMission: (missionIdx: number) => void;
   onSelectTimeOfDay: (tod: TimeOfDay) => void;
   onDeliverVehicle: (specId: string) => void;
@@ -29,6 +32,7 @@ export function StatusModal({
   onRespawn,
   onReturnTitle,
   onTeleport,
+  onSetWaypoint,
   onStartMission,
   onSelectTimeOfDay,
   onDeliverVehicle,
@@ -171,9 +175,28 @@ export function StatusModal({
         {/* TAB 1: GPS FAST TRAVEL & MISSIONS */}
         {tab === 'gps' && (
           <>
+            <CityMap hud={hud} onSetWaypoint={onSetWaypoint} />
             <div className="mb-5">
               <div className="text-xs font-semibold tracking-wider text-slate-300 uppercase mb-2.5">
-                Fast Travel Across 7 Solaris Districts
+                Fast Travel · Oujda
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {(oujda?.places ?? []).map((p, i) => (
+                  <button
+                    key={p.name}
+                    type="button"
+                    onClick={() => onTeleport(`oujda:${i}`)}
+                    className="text-left px-3 py-2.5 bg-[#1a2232] hover:bg-amber-500 hover:text-[#0b0e14] border border-white/10 transition-colors cursor-pointer group"
+                  >
+                    <div className="text-sm font-bold leading-tight">{p.name}</div>
+                    <div className="text-[11px] text-slate-400 group-hover:text-[#0b0e14]/80 mt-0.5 truncate">
+                      {p.subtitle}
+                    </div>
+                  </button>
+                ))}
+              </div>
+              <div className="text-xs font-semibold tracking-wider text-slate-300 uppercase mt-4 mb-2.5">
+                Fast Travel · Solaris
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {DISTRICTS.map((d) => (

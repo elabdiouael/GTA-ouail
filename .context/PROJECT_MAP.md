@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2026-12-31 18:28 · 13 files · ~8,473 tokens_
+_llm_extractor v3.0 · 2026-12-31 19:10 · 13 files · ~8,542 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 30, py 11, tsx 8, json 4, js 4, md 3, bash 2, html 1, yaml 1, css 1
+**Files:** ts 32, py 13, tsx 8, json 4, js 4, md 3, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -27,12 +27,12 @@ GTA-ouail/
     game/
       oujda/ (7 files omitted)
       vehicleModels.ts [sig]
-      … +21 files omitted
+      … +23 files omitted
     App.tsx [sig]
     index.css
     main.tsx
   tools/
-    characters/ (1 files omitted)
+    characters/ (3 files omitted)
     oujda/
       facade_models.py [sig]
       … +10 files omitted
@@ -594,7 +594,8 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 | Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
 | Oujda: streets, blocks, stadium, landmarks, facades modelled and baked in Blender | `oujda/build.sh <python> <work dir> <node dir> <scan pictures dir> [fast]` | `public/world/oujda/` |
 | Light panoramas | `oujda/environments.py <work>/env <out>` | `public/world/env/` |
-| People (19 characters, shared animation clips) | `characters/build_characters.py <makehuman data> <mocap dir> <2k textures dir> <out>`, then `oujda/compress.mjs` | `public/models/people/` |
+| CMU motion takes for the people, as `cmu.json` in the mocap dir | `characters/cmu_takes.py <ara3d package>/dist/index.js <mocap dir>/cmu.json` | (input of the next step) |
+| People (19 characters with fingers, face bones and strand hair from `characters/hair.py`, shared animation clips) | `characters/build_characters.py <makehuman data> <mocap dir> <2k textures dir> <out>`, then `oujda/compress.mjs` | `public/models/people/` |
 | Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
 
 `n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places. A second extract in `<work>/ext/` is merged by id (the quarter around the Stade d'Honneur).
@@ -733,5 +734,5 @@ if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 52 files — see `[omitted]` in Structure
+- omitted (budget): 56 files — see `[omitted]` in Structure
 - too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (176 KB)

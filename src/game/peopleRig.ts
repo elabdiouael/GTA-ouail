@@ -161,22 +161,34 @@ function weaponMeshes() {
 // ---------------------------------------------------------------- instancing
 const TINTS = [0xffffff, 0xd9e2ec, 0x8fa7c4, 0x4d6a8a, 0x2f3b4d, 0x6b7a5a, 0xb08d6a, 0x9c4a3c, 0x7a2f3c, 0xd8b45c, 0x4f7f7a, 0xc9a7b4, 0x5a4a66, 0xe7dcc8, 0x3e4a3a];
 const TINTS_F = [0xffffff, 0xe8c9cf, 0xb98fa0, 0x8c5a72, 0x7d92b5, 0x4a5f7e, 0xa9b89a, 0xd9b98c, 0xb5654f, 0x3a3f52, 0x7a6a9a, 0xe9dfc9, 0x2f5f5a];
+const TINTS_ROBE = [0xffffff, 0xf1e8d6, 0xd9c7a6, 0xb9b2a6, 0xc9a98a, 0xa9b0b8, 0xd8c3cc, 0xb7c3b0, 0xa88f78];
+const ROBED = new Set<string>(['haj', 'mbarek', 'fatima', 'khadija']);
 const SCARVES = [0xffffff, 0x20232b, 0x31405c, 0x7a2f3c, 0xc9b28f, 0x6f8f86, 0xe3bcc4, 0x55433a, 0x8d9bb8];
 const FEMALE = new Set<string>(['fatima', 'khadija', 'salma', 'imane', 'nora', 'meryem', 'policewoman']);
 let castCursor = 0;
 
 function tintedMaterial(src: THREE.MeshStandardMaterial, tint: THREE.Color, scarf: THREE.Color): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ map: src.map, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.78, metalness: 0, name: 'person' });
+  const m = new THREE.MeshStandardMaterial({ map: src.map, normalMap: src.normalMap, normalScale: src.normalScale, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.86, metalness: 0, name: 'person' });
+  if (m.map) m.map.anisotropy = 8;
   m.onBeforeCompile = (s) => {
     s.uniforms.uTint = { value: tint }; s.uniforms.uScarf = { value: scarf };
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 color; varying vec2 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvTint = color.rg;');
+    // atlas regions: head top-left, cloth top-right, hair bottom-left, then limbs / shoes / eyes
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uTint, uScarf; varying vec2 vTint;')
-      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb *= mix(vec3(1.0), uTint, vTint.r) * mix(vec3(1.0), uScarf, vTint.g);')
-      // skin and hair sit in the left half of the atlas: a little sheen and warm wrap light keep faces alive
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vMapUv.x < 0.5 ? (vMapUv.y < 0.5 ? 0.52 : 0.46) : roughness;')
-      .replace('#include <emissivemap_fragment>', '{ float rim = pow(1.0 - abs(dot(normalize(vViewPosition), normal)), 3.0); totalEmissiveRadiance += diffuseColor.rgb * rim * 0.05; }');
+      .replace('#include <map_fragment>', `#include <map_fragment>
+        vec2 at = vMapUv; bool eye = at.x > 0.5 && at.x < 0.625 && at.y > 0.75 && at.y < 0.875, hair = at.x < 0.5 && at.y > 0.5, shoe = at.x > 0.75 && at.y > 0.5 && at.y < 0.75;
+        bool skin = (at.x < 0.5 && at.y < 0.5) || (at.x > 0.5 && at.x < 0.75 && at.y > 0.5 && at.y < 0.75);
+        diffuseColor.rgb *= mix(vec3(1.0), uTint, vTint.r) * mix(vec3(1.0), uScarf, vTint.g);
+        float near = smoothstep(7.0, 1.5, length(vViewPosition));
+        if (!skin && !eye && !hair && !shoe) { vec2 w = at * 1500.0; diffuseColor.rgb *= 1.0 + near * 0.10 * (sin(w.x * 3.1416 + w.y * 1.5) * sin(w.y * 3.1416)); }`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = eye ? 0.08 : skin ? 0.50 + 0.12 * (1.0 - diffuseColor.r) : hair ? 0.72 : shoe ? 0.45 : roughness;')
+      // light bleeding through skin at the edge of shadow, fuzz on cloth
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        float fres = pow(1.0 - saturate(dot(normalize(vViewPosition), normal)), 3.0);
+        if (skin) { float lum = dot(reflectedLight.directDiffuse, vec3(0.333)) / max(dot(diffuseColor.rgb, vec3(0.333)), 0.01); reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.30, 0.07, 0.03) * lum * (1.0 - smoothstep(0.0, 0.9, lum)) * 1.2; reflectedLight.indirectDiffuse *= vec3(1.10, 1.0, 0.95); }
+        else if (!eye) reflectedLight.indirectDiffuse *= 1.0 + fres * 0.5;`);
   };
-  m.customProgramCacheKey = () => 'person_v1';
+  m.customProgramCacheKey = () => 'person_v2';
   return m;
 }
 
@@ -184,7 +196,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   const seed = look.seed ?? ++castCursor;
   const rnd = (k: number) => { const v = Math.sin(seed * 78.233 + k * 37.719) * 43758.5453; return v - Math.floor(v); };
   const cast: CastName = look.cast ?? (look.isProtagonist ? 'hero' : look.isSwat ? 'swat' : look.isPolice ? (rnd(1) < 0.3 ? 'policewoman' : 'police') : CIVILIANS[seed % CIVILIANS.length]);
-  const pal = FEMALE.has(cast) ? TINTS_F : TINTS;
+  const pal = ROBED.has(cast) ? TINTS_ROBE : FEMALE.has(cast) ? TINTS_F : TINTS;
   const tint = new THREE.Color(look.tint ?? pal[Math.floor(rnd(2) * pal.length)]);
   const root = new THREE.Group(), bodyScaleGroup = new THREE.Group();
   root.add(bodyScaleGroup);
@@ -230,7 +242,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
       hang(s, sx * 0.13, 0.02, 0.10, 1);
     }
     stand = pose.world.map((q) => q.clone()); standLocal = pose.local.map((q) => q.clone()); body.updateMatrixWorld(true); footY = body.worldToLocal(bones[B.LeftFoot].getWorldPosition(new THREE.Vector3())).y;
-    handLen = 0.085;
+    handLen = 0.085; guns.pistol.scale.setScalar(1.2);
     const hand = bones[B.RightHand]; hand.add(gun, phone); bones[B.LeftHand].add(bag);
     gun.position.set(0.0, handLen, 0.028); gun.rotation.set(0, 0, 0);
     phone.position.set(0, 0.09, 0.03); bag.position.set(0, 0.26, 0);
@@ -405,12 +417,12 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
         const ready = long ? Math.max(k, 0) : k;
         if (long) { pose.turn(B.Spine1, AY, -0.42, 0.35 + 0.65 * k); pose.turn(B.Head, AY, 0.42, 0.35 + 0.65 * k); } else pose.turn(B.Spine1, AY, -0.10, k);
         const ch = pose.pos[B.Spine2], sh = pose.pos[B.RightArm], eye = pose.pos[B.Head].y;
-        const aimHand = long ? V[9].set(sh.x + 0.07, sh.y - 0.02, sh.z + 0.30 - rec * 0.07) : V[9].set(-0.02, eye - 0.10 + rec * 0.03, ch.z + 0.56 - rec * 0.06);
+        const aimHand = long ? V[9].set(sh.x + 0.07, sh.y - 0.02, sh.z + 0.30 - rec * 0.07) : V[9].set(-0.16, sh.y + 0.09 + rec * 0.03, sh.z + 0.60 - rec * 0.06);
         aimHand.y -= pitch * 0.4;
         const low = V[10].set(sh.x + 0.05, ch.y - 0.20, ch.z + 0.26), tgt = (long ? low.lerp(aimHand, ready) : aimHand).clone();
         const d = long ? V[7].set(0.55, -0.55, 0.62).normalize().lerp(dir, ready).normalize().clone() : dir;
         pose.reach(B.RightArm, tgt, V[11].set(-0.55, -1, -0.1), long ? 1 : k);
-        const grip = tgt.clone().addScaledVector(d, long ? 0.33 : 0.015); if (!long) grip.add(V[11].set(0.035, -0.035, 0));
+        const grip = tgt.clone().addScaledVector(d, long ? 0.33 : 0.015); if (!long) grip.add(V[11].set(0.045, -0.075, 0));
         pose.reach(B.LeftArm, grip.addScaledVector(d, -0.05), V[11].set(0.6, -1, -0.1), long ? 1 : k);
         orientGun(long || k > 0.5 ? d : V[7].set(0, -0.92, 0.38).lerp(dir, k).normalize().clone());
       } else orientGun(V[7].copy(pose.pos[B.RightHand]).sub(pose.pos[B.RightForeArm]).normalize().clone());

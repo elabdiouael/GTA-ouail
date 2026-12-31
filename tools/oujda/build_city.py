@@ -10,9 +10,11 @@ from shapely.geometry import Polygon, Point, LineString, box
 from shapely.strtree import STRtree
 import bpy
 WORK = sys.argv[1]; D = pickle.load(open(f"{WORK}/layout.pkl", "rb")); rng = random.Random(994)
-LAYERS = ["resid", "deco", "moor", "modern", "medina", "glass", "office", "blank", "back", "shopA", "shopB", "shopC", "shopD", "shopE", "doors", "medinaG", "arcade", "roof",
-          "asphalt", "paving", "grass", "trim", "zellige", "greentile", "rampart", "earth", "railing", "clock"]
-LI = {n: i for i, n in enumerate(LAYERS)}; TILE = 264.0; BAY = 3.2; UP = 9.3; W = (1, 1, 1)
+# 0-31 = baked facade sheets (sheets.py, uv mapped); 32-59 = scanned materials (materials.py, projected in world space by the shader); 60 painted kerb, 61 light bulb
+SHEETS = ["resid", "deco", "moor", "modern", "medina", "glass", "office", "side", "riad", "shopA", "shopB", "shopC", "shopD", "shopE", "doors", "medinaG", "arcade", "railing", "clock", "seats", "signs", "vines", "net", "banner"]
+MATS = ["plaster", "roughcast", "stone", "sandstone", "brick", "concrete", "asphalt", "paving", "cobble", "lawn", "dirt", "gravel", "sand", "rooftile", "zellige", "gebs", "wood", "corrugated", "terrace", "tartan"]
+LI = {**{n: i for i, n in enumerate(SHEETS)}, **{n: 32 + i for i, n in enumerate(MATS)}, "kerb": 60, "bulb": 61, "track": 62, "pitch": 63}
+ALIAS = dict(blank="plaster", back="side", roof="terrace", grass="lawn", trim="plaster", rampart="stone", earth="dirt", greentile="rooftile"); GREENT = (.16, .50, .36); TILE = 264.0; BAY = 3.2; UP = 9.3; W = (1, 1, 1)
 lin = lambda c: tuple(((v + .055) / 1.055) ** 2.4 if v > .04045 else v / 12.92 for v in c)
 class Buf:
     def __init__(s): s.v, s.uv, s.l, s.c, s.f = [], [], [], [], []
@@ -22,6 +24,9 @@ def buf(k, x, z):
     if key not in bufs: bufs[key] = Buf()
     return bufs[key]
 def quad(b, p, uv, layer, tint=W, seed=0.0):
+    if layer == "greentile": tint = tuple(a * c for a, c in zip(tint, GREENT))
+    layer = ALIAS.get(layer, layer)
+    if 32 <= LI[layer] < 60: uv = [(0, 0)] * len(p)
     n = len(b.v); b.v += p; b.uv += uv; t = lin(tint); b.l += [(LI[layer], round(seed * 31) / 31)] * len(p); b.c += [t] * len(p); b.f.append(tuple(range(n, n + len(p))))
 def tris(b, P, y, layer, tint=W, s=6.0, seed=0.0, off=0.0, up=True):
     """flat polygon"""
@@ -112,10 +117,12 @@ def minaret(b, x, z, w, h, yaw=0.0, tint=(1, .93, .80)):
 road, land = D["road"], D["land"]; X0, Z0, X1, Z1 = D["full"]
 pave = land.difference(road).difference(D["lots"]).difference(D["green"]).difference(D["fields"]).difference(D["sand"])
 import itertools
+pave = pave.difference(D["stade"]["lot"])
+old = shapely.union_all([D["medina"].buffer(14)] + [g.buffer(w / 2 + 3) for g, w in D["ped"]] + [Point(x, z).buffer(62) for n, s_, x, z in D["places"] if n in ("Place du 16 Août", "Bab Sidi Abdelwahab", "Bab El Gharbi", "Gare d'Oujda")])
 for ix, iz in itertools.product(range(int(X0 // TILE), int(X1 // TILE) + 1), range(int(Z0 // TILE), int(Z1 // TILE) + 1)):
     q = box(ix * TILE, iz * TILE, (ix + 1) * TILE, (iz + 1) * TILE); cl = lambda g: g.intersection(q); mid = ((ix + .5) * TILE, (iz + .5) * TILE)
     if not land.intersects(q): continue
-    b = buf("c", *mid); flat(b, cl(road), 0, "asphalt", (1.0, .985, .96), 7); flat(b, cl(pave), .12, "paving", (.98, .95, .9), 5.0); flat(b, cl(D["green"].difference(road)), .13, "grass", W, 5); flat(b, cl(D["fields"]), .10, "earth", W, 9); flat(b, cl(D["lots"]), .11, "earth", (1, .96, .90), 7); flat(b, cl(D["sand"]), -.05, "earth", (1, .97, .88), 8)
+    b = buf("c", *mid); flat(b, cl(road), 0, "asphalt", (1.0, .985, .96), 7); flat(b, cl(pave.difference(old)), .12, "paving", (1, .97, .92), 5.0); flat(b, cl(pave.intersection(old)), .12, "cobble", (1, .96, .90), 5.0); flat(b, cl(D["green"].difference(road)), .13, "grass", W, 5); flat(b, cl(D["fields"]), .10, "earth", (.82, .84, .74), 9); flat(b, cl(D["lots"]), .11, "earth", (.88, .84, .80), 7); flat(b, cl(D["sand"]), -.05, "earth", (1, .97, .88), 8)
 # beach slope into the sea, and the plain + Jbel Hamra hills around the playable area
 sh = [(x, z) for x, z in list(D["sand"].exterior.coords)] ; shore = sorted({(round(x, 2), round(z, 2)) for x, z in sh if any(abs(z - (640 + 16 * math.sin(x / 130) + 9 * math.sin(x / 47 + 1) + max(0, abs(x) - 900) * .12)) < .05 for _ in (0,))})
 for (xa, za), (xb, zb) in zip(shore, shore[1:]):
@@ -123,21 +130,29 @@ for (xa, za), (xb, zb) in zip(shore, shore[1:]):
 far = bufs[("c", 99, 99)] = Buf(); nz = np.random.default_rng(3); ph = nz.random((7, 4)) * 6.28
 def hill(x, z):
     d = max(X0 - x, x - X1, z - Z1, 0); k = min(1, d / 1500); s_ = sum(math.sin(x / (170 + 90 * i) + ph[i][0]) * math.sin(z / (150 + 100 * i) + ph[i][1]) / (1 + i * .3) for i in range(7)) / 3
-    return .05 + k * k * (3 - 2 * k) * (60 + 60 * s_ + 200 * max(0, min(1, (z - 3900) / 1500)))
+    return .05 + k * k * (3 - 2 * k) * (34 + 40 * s_ + 120 * max(0, min(1, (z - 3900) / 1500)))
 G = 120.0; hx = np.arange(X0 - 38 * G, X1 + 38 * G + 1, (X1 - X0 + 76 * G) / 102); hz = np.concatenate([np.arange(700, Z1, (Z1 - 700) / 24), np.arange(Z1, Z1 + 34 * G, G)])
 for i in range(len(hx) - 1):
     for j in range(len(hz) - 1):
         a, b_, c, d = hx[i], hx[i + 1], hz[j], hz[j + 1]
         if a > X0 + 2 and b_ < X1 - 2 and d <= Z1 + 1: continue
-        t = (.80 + .10 * math.sin(i * 1.7) * math.sin(j * 1.3), .80, .66 + .05 * math.sin(i + j)); y_ = lambda x, z: hill(x, z) - (.35 if X0 - 50 < x < X1 + 50 and z < Z1 + 50 else 0)
+        t = (.62 + .04 * math.sin(i * 1.7) * math.sin(j * 1.3), .62, .50 + .02 * math.sin(i + j)); y_ = lambda x, z: hill(x, z) - (.35 if X0 - 50 < x < X1 + 50 and z < Z1 + 50 else 0)
         quad(far, [(a, y_(a, d), d), (b_, y_(b_, d), d), (b_, y_(b_, c), c), (a, y_(a, c), c)], [(0, 0), (8, 0), (8, 8), (0, 8)], "earth", t)
-def ring_strip(rings, y0, y1, layer, tint):
-    for r in rings:
-        c = list(r.coords); u = 0
-        for a, e in zip(c, c[1:]):
-            L = math.dist(a, e); wall(buf("c", (a[0] + e[0]) / 2, (a[1] + e[1]) / 2), a, e, y0, y1, layer, tint, u, u + L / 8, 0, .1, 0); u = (u + L / 8) % 8
-for p in (road.geoms if hasattr(road, "geoms") else [road]):       # kerbs face the carriageway
-    p = shapely.geometry.polygon.orient(p, 1.0); ring_strip([p.exterior] + list(p.interiors), 0, .12, "trim", (.80, .78, .74))
+big_roads = shapely.union_all([e["g"].buffer(e["w"] / 2 + 1.2) for e in D["edges"] if e["cls"] in ("trunk", "primary", "secondary")]); shapely.prepare(big_roads)
+KW, KH = .30, .16                                            # kerb stones: face, top and back edge
+for p in (road.geoms if hasattr(road, "geoms") else [road]):
+    p = shapely.geometry.polygon.orient(p, 1.0)
+    for ring in [p.exterior] + list(p.interiors):
+        c = list(shapely.segmentize(ring, 30).coords)[:-1]; n = len(c); d = [((c[(i + 1) % n][0] - c[i][0]), (c[(i + 1) % n][1] - c[i][1])) for i in range(n)]; l = [math.hypot(*q) or 1 for q in d]; d = [(a / k, b_ / k) for (a, b_), k in zip(d, l)]; off = []
+        for i in range(n):                                   # mitred outward normal, (dz, -dx) points away from the carriageway
+            a, b_ = d[i - 1], d[i]; mx_, mz_ = a[1] + b_[1], -a[0] - b_[0]; k = mx_ * mx_ + mz_ * mz_; k = min(2 / k, .9) if k > 1e-6 else .5; off.append((mx_ * k, mz_ * k))
+        u = 0
+        for i in range(n):
+            a, e = c[i], c[(i + 1) % n]; o0, o1 = off[i], off[(i + 1) % n]; L = l[i]
+            if L < .02 or not (X0 - 5 < a[0] < X1 + 5): continue
+            m = ((a[0] + e[0]) / 2, (a[1] + e[1]) / 2); ly = "kerb" if big_roads.contains(Point(m)) else "concrete"; t = (1, 1, 1) if ly == "kerb" else (.80, .78, .74); B = buf("c", *m); A_, E_ = (a[0] + o0[0] * KW, a[1] + o0[1] * KW), (e[0] + o1[0] * KW, e[1] + o1[1] * KW)
+            quad(B, [(e[0], 0, e[1]), (a[0], 0, a[1]), (a[0] + o0[0] * .03, KH, a[1] + o0[1] * .03), (e[0] + o1[0] * .03, KH, e[1] + o1[1] * .03)], [(u + L, 0), (u, 0), (u, .4), (u + L, .4)], ly, t)
+            quad(B, [(e[0] + o1[0] * .03, KH, e[1] + o1[1] * .03), (a[0] + o0[0] * .03, KH, a[1] + o0[1] * .03), (A_[0], KH - .02, A_[1]), (E_[0], KH - .02, E_[1])], [(u + L, .4), (u, .4), (u, 1), (u + L, 1)], ly, t); u = (u + L) % 8
 # lane paint
 ndeg = {}
 for e in D["edges"]: ndeg[e["a"]] = ndeg.get(e["a"], 0) + 1; ndeg[e["b"]] = ndeg.get(e["b"], 0) + 1
@@ -177,8 +192,9 @@ def hit(d):
 near, far, inn = hit(.45), hit(3.2), hit(-.2)
 print("outside check", (np.array([shapely.contains_xy(P[o], *(m + n * .1)) for o, m, n in zip(own[:3000], mid, nor)])).mean())
 droad = shapely.distance(shapely.points(mid), road)
-TINT = [(1, .95, .84), (.98, .89, .74), (.96, .84, .70), (1, .98, .93), (.93, .80, .66), (.98, .87, .80), (.90, .76, .60), (1, .93, .78), (.86, .88, .86), (.95, .78, .68)]
-STY = dict(centre=(("deco", 32), ("resid", 26), ("moor", 14), ("modern", 18), ("office", 10)), medina=(("medina", 78), ("moor", 14), ("resid", 8)), o=(("resid", 40), ("modern", 34), ("deco", 8), ("moor", 8), ("medina", 10)))
+TINT = [(.93, .86, .73), (.90, .77, .58), (.84, .62, .46), (.95, .93, .88), (.74, .44, .33), (.88, .71, .57), (.80, .69, .54), (.93, .83, .64), (.80, .80, .77), (.78, .50, .37), (.91, .80, .69), (.86, .66, .44)]
+TMED = [(.74, .43, .32), (.80, .53, .38), (.88, .74, .56), (.94, .91, .85), (.70, .40, .30), (.85, .64, .46), (.90, .82, .68)]
+STY = dict(centre=(("deco", 34), ("resid", 20), ("moor", 14), ("modern", 14), ("office", 8), ("riad", 10)), medina=(("medina", 48), ("riad", 38), ("moor", 14)), o=(("resid", 38), ("modern", 20), ("riad", 22), ("deco", 8), ("moor", 8), ("medina", 4)))
 def pick(o, r):
     t = r.random() * sum(w for _, w in o)
     for k, w in o:
@@ -187,7 +203,7 @@ def pick(o, r):
     return k
 sty = []
 for b in bld:
-    r = random.Random(b["seed"]); a = b["p"].area; n = b["name"]; z = b["zone"]; st = pick(STY.get(z, STY["o"]), r); tint = r.choice(TINT); g = None
+    r = random.Random(b["seed"]); a = b["p"].area; n = b["name"]; z = b["zone"]; st = pick(STY.get(z, STY["o"]), r); tint = r.choice(TMED if z == "medina" else TINT); g = None
     if b["mosque"]: st, tint, g = "moor", (1, .98, .92), "arcade"
     elif any(k in n for k in ("Souk", "Kissariat", "Aswak", "March")): st, g = "moor", "shop"
     elif any(k in n for k in ("Hôtel", "Hotel", "Hôpital", "Tribunal", "Cour", "Banque", "Bank", "Wilaya", "PPAL", "Conservation")): st, g = r.choice(["office", "deco", "moor"]), "arcade"
@@ -205,7 +221,7 @@ for k, (i, a, e, L) in enumerate(rows):
     if nh > 0: wall(B, a, e, max(0, nh - 1), h, "blank", tint, u0, u0 + L / UP, nh / UP, h / UP, seed); continue
     fancy = L > 1.9 and (street or (med and open_) or b["mosque"] or st in ("glass", "office"))
     if not fancy:
-        ly = "blank" if (L < 3.4 or (k * 2654435761 >> 7) % 5 < 2) else "back"
+        ly = "blank" if (L < 3.4 or (k * 2654435761 >> 7) % 5 < 1) else "back"
         if ly == "back" and fl > 0: wall(B, a, e, 0, 4, "blank", tint, u0, u1, .1, .1 + 4 / UP, seed); wall(B, a, e, 4, h, "back", tint, u0, u1, 0, (h - 4) / UP, seed)
         else: wall(B, a, e, 0, h, "blank", tint, u0, u0 + L / UP, 0, h / UP, seed)
         continue
@@ -228,17 +244,39 @@ for k, (i, a, e, L) in enumerate(rows):
             c0 = [(a[0] + tx * (t + s * w / 2), a[1] + tz * (t + s * w / 2)) for s in (-1, 1)]; o = 1.35
             A_, B_ = [(x + n[0] * .04, 2.72, z + n[1] * .04) for x, z in c0]; C_, E_ = [(x + n[0] * o, 2.28, z + n[1] * o) for x, z in c0[::-1]]
             quad(Dt, [E_, C_, B_, A_], [(0, 0), (w / 4, 0), (w / 4, .3), (0, .3)], "trim", col); quad(Dt, [(E_[0], 2.06, E_[2]), (C_[0], 2.06, C_[2]), C_, E_], [(0, 0), (w / 4, 0), (w / 4, .06), (0, .06)], "trim", tuple(min(1, v * 1.15) for v in col))
-    if st in ("resid", "modern", "deco", "moor") and fl > 0 and L > 5 and not b["mosque"] and droad[k] < 12 and (b["seed"] >> 5) % (4 if big else 9) < (3 if big else 4):
+    if st in ("resid", "modern", "moor") and fl > 0 and L > 5 and not b["mosque"] and droad[k] < 12 and (b["seed"] >> 5) % (4 if big else 9) < (3 if big else 4):
         pat = (b["seed"] >> 7) % 3
         for q in range(bays):
             if (q + pat) % (2 if pat else 3): continue
-            t = (q + .5) * L / bays; w = L / bays * (.92 if pat else 1.0); dp = .95
+            t = (q + .5) * L / bays; w = L / bays * (.92 if pat else 1.0); dp = 1.05
             for f in range(fl):
                 y = 4 + f * 3.1 + .05; c1 = [(a[0] + tx * (t + s * w / 2), a[1] + tz * (t + s * w / 2)) for s in (-1, 1)]; slab(Dt, c1[0], c1[1], n, dp, y - .14, y, "trim", tint)
-                o1 = [(x + n[0] * dp, z + n[1] * dp) for x, z in c1]; ly = "trim" if st == "modern" or pat == 2 else "railing"; tt = tint if ly == "trim" else (.32, .34, .36) if st == "deco" else W
-                for u, v in ((c1[0], o1[0]), (o1[0], o1[1]), (o1[1], c1[1])): l = math.dist(u, v); wall(Dt, u, v, y, y + .95, ly, tt, 0, l / 3, 0.0, 1 if ly == "railing" else .3, seed)
+                o1 = [(x + n[0] * dp, z + n[1] * dp) for x, z in c1]; ly = "trim" if st == "modern" or pat == 2 else "railing"; tt = tint if ly == "trim" else W
+                for u, v in ((c1[0], o1[0]), (o1[0], o1[1]), (o1[1], c1[1])): l = math.dist(u, v); wall(Dt, u, v, y, y + 1.02, ly, tt, 0, l / 9.6, 0.0, 1, seed)
                 nb += 1
-print("balconies", nb)
+print("balconies", nb); nv = 0
+for k, (i, a, e, L) in enumerate(rows):
+    b = bld[i]
+    if L < 4 or b["mosque"] or far[k] >= 0 or near[k] >= 0 or (b["seed"] * 7 + k * 13) % 100 > (26 if b["zone"] == "medina" else 7) or droad[k] > 20 or b["h"] < 7: continue
+    a, e = e, a; n = nor[k]; tx, tz = (e[0] - a[0]) / L, (e[1] - a[1]) / L; w = min(L - .6, 2.6 + (b["seed"] % 5) * .5); t0 = (L - w) * ((b["seed"] >> 3) % 10) / 10; y1 = b["h"] + .12; h_ = min(b["h"] - 2.8, 3.4 + (b["seed"] % 4) * .5); Dt = buf("d", *b["p"].centroid.coords[0]); u0 = ((b["seed"] >> 4) % 8) / 8; nv += 1
+    for o, dy, du in ((.10, 0, 0), (.26, -.5, .37)):
+        p0, p1 = [(a[0] + tx * t + n[0] * o, a[1] + tz * t + n[1] * o) for t in (t0, t0 + w)]; wall(Dt, p0, p1, y1 - h_ - dy, y1, "vines", W, u0 + du, u0 + du + w / 3.6, 0, 1, 0)
+print("vines", nv); ns = 0
+def wire(p, q, sag=.8, nb_=12):
+    """string of warm bulbs between two points"""
+    B = buf("d", (p[0] + q[0]) / 2, (p[2] + q[2]) / 2); f = lambda t: tuple(p[i] + (q[i] - p[i]) * t - (sag * 4 * t * (1 - t) if i == 1 else 0) for i in range(3))
+    for i in range(nb_):
+        a, e = f(i / nb_), f((i + 1) / nb_); quad(B, [a, e, (e[0], e[1] + .025, e[2]), (a[0], a[1] + .025, a[2])], [(0, 0)] * 4, "plaster", (.08, .08, .08))
+        if i: x, y, z = a; c = [(x - .055, y - .10, z), (x, y - .10, z - .055), (x + .055, y - .10, z), (x, y - .10, z + .055)]; [quad(B, [c[j], c[(j + 1) % 4], (x, y, z)][::-1], [(0, 0)] * 3, "bulb", (1, .80, .48)) for j in range(4)]; [quad(B, [c[j], c[(j + 1) % 4], (x, y - .19, z)], [(0, 0)] * 3, "bulb", (1, .80, .48)) for j in range(4)]
+for g, w in D["ped"]:
+    if g.geom_type != "LineString": continue
+    for d in np.arange(7, g.length - 4, 13):
+        a, c = g.interpolate(d - .5), g.interpolate(d + .5); tx, tz = c.x - a.x, c.y - a.y; m_ = math.hypot(tx, tz) or 1; ends = []
+        for s in (1, -1):
+            ray = LineString([(a.x, a.y), (a.x - tz / m_ * 11 * s, a.y + tx / m_ * 11 * s)]); hit_ = [ray.intersection(P[q].exterior).distance(Point(a.x, a.y)) for q in tr.query(ray, predicate="intersects")]
+            if hit_: ends.append((a.x - tz / m_ * min(hit_) * s, a.y + tx / m_ * min(hit_) * s))
+        if len(ends) == 2 and math.dist(*ends) > 3: wire((ends[0][0], 4.7, ends[0][1]), (ends[1][0], 4.7, ends[1][1]), .5, max(5, int(math.dist(*ends) / .8))); ns += 1
+print("string lights", ns)
 for b, (st, tint, g, r) in zip(bld, sty):
     p = b["p"]; c = p.centroid; B = buf("c", c.x, c.y); h = b["h"]; Dt = buf("d", c.x, c.y); a = p.area; yr = h - .75
     rt = r.choice([(1, .97, .92), (.93, .88, .82), (.98, .86, .76), (.88, .88, .88)])
@@ -275,19 +313,30 @@ def solid(h, pts): colliders.append([round(h, 1)] + [round(float(v), 1) for p in
 def rect(cx, cz, w, d, yaw): 
     ux, uz = math.cos(yaw), math.sin(yaw); return [(cx + ux * i * w / 2 - uz * j * d / 2, cz + uz * i * w / 2 + ux * j * d / 2) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
 OCH = (1, .93, .84)
-def gate(A, B_, scale=1.0):
-    """Bab: two square towers joined by a triple-arched crenellated curtain"""
+def lamp_big(b, x, z, y, r):
+    """hanging brass lantern"""
+    g_ = (.80, .56, .20); cyl(b, x, z, .02, .02, y + r * 2.6, y + r * 6, "plaster", (.1, .1, .1), 4, False); cyl(b, x, z, r, r * .25, y + r * 1.9, y + r * 2.6, "plaster", g_, 8); cyl(b, x, z, r * .82, r * .82, y + r * .35, y + r * 1.9, "bulb", (1, .72, .36), 8, False); cyl(b, x, z, r * .3, r, y, y + r * .35, "plaster", g_, 8)
+    for i in range(8): t = math.pi * i / 4; cyl(b, x + r * .9 * math.cos(t), z + r * .9 * math.sin(t), r * .07, r * .07, y + r * .3, y + r * 1.95, "plaster", g_, 4, False)
+    for q in (.85, 1.4): cyl(b, x, z, r * .93, r * .93, y + r * q, y + r * (q + .08), "plaster", g_, 8, False)
+def gate(A, B_, scale=1.0, tint=OCH):
+    """Bab: two square towers joined by a triple-arched curtain with carved plaster and zellige"""
     cx, cz = (A[0] + B_[0]) / 2, (A[1] + B_[1]) / 2; yaw = math.atan2(B_[1] - A[1], B_[0] - A[0]); ux, uz = math.cos(yaw), math.sin(yaw); b = buf("c", cx, cz); s = scale; half = 9.5 * s
-    at = lambda u: (cx + ux * u, cz + uz * u)
-    archwall(b, at(-half), at(half), 0, 9.4 * s, 2.6, [(half, 5.2 * s, 6.9 * s), (half - 6.1 * s, 2.7 * s, 4.4 * s), (half + 6.1 * s, 2.7 * s, 4.4 * s)], "rampart", OCH)
+    at = lambda u, o=0: (cx + ux * u - uz * o, cz + uz * u + ux * o); H = 10.6 * s
+    archwall(b, at(-half), at(half), 0, H, 2.6, [(half, 5.2 * s, 6.9 * s), (half - 6.1 * s, 2.7 * s, 4.4 * s), (half + 6.1 * s, 2.7 * s, 4.4 * s)], "rampart", tint)
     for o in (1.36, -1.36):
-        P0, P1 = [(at(u)[0] - uz * o, at(u)[1] + ux * o) for u in (-half, half)]
-        archwall(b, at(-3.9 * s) if False else (at(-3.9 * s)[0] - uz * o, at(-3.9 * s)[1] + ux * o), (at(3.9 * s)[0] - uz * o, at(3.9 * s)[1] + ux * o), 0, 8.6 * s, .22, [(3.9 * s, 5.5 * s, 7.2 * s)], "zellige", W, 2.6)
-        merlons(b, P0, P1, 9.4 * s, .8, .95, .5, "rampart", OCH)
+        archwall(b, at(-3.6 * s, o), at(3.6 * s, o), 0, 8.5 * s, .22, [(3.6 * s, 5.6 * s, 7.25 * s)], "gebs", W, 2.6); archwall(b, at(-3.0 * s, o * 1.05), at(3.0 * s, o * 1.05), 0, 7.42 * s, .16, [(3.0 * s, 5.44 * s, 7.08 * s)], "plaster", (.10, .34, .26))
+        for u in (-4.15, 4.15): x, z = at(u * s, o); obox(b, x, z, 1.0 * s, .34, yaw, 0, 9.4 * s, "zellige", W)
+        x, z = at(0, o); obox(b, x, z, 7.4 * s, .34, yaw, 8.5 * s, 9.4 * s, "zellige", W); obox(b, x, z, 9.6 * s, .5, yaw, 9.4 * s, 9.6 * s, "trim", (.93, .84, .68))
+        for u in np.arange(-half + .3, half - .2, .52): x, z = at(u, o * 1.1); obox(b, x, z, .26, .5, yaw, H - .75, H - .1, "stone", tint)
+        x, z = at(0, o * 1.12); obox(b, x, z, 2 * half, .62, yaw, H - .1, H + .28, "trim", (.90, .76, .58))
+        for u in (-4.9, 4.9): x, z = at(u * s, o * 1.1); cyl(b, x, z, .2, .17, 0, 7.6 * s, "plaster", (.94, .92, .88), 10); obox(b, x, z, .62, .62, yaw, 7.6 * s, 8.1 * s, "gebs", W)
+        for u in (-7.9, 7.9): x, z = at(u * s, o * 1.25); lamp_big(b, x, z, 3.2, .26)
+        merlons(b, at(-half, o), at(half, o), H + .28, .8, .95, .5, "rampart", tint)
+    lamp_big(b, cx, cz, 4.6 * s, .55)
     for u in (-half - 2.6 * s, half + 2.6 * s):
-        x, z = at(u); obox(b, x, z, 5.4 * s, 5.4 * s, yaw, 0, 12 * s, "rampart", OCH, "roof", 6); obox(b, x, z, 5.9 * s, 5.9 * s, yaw, 12 * s, 12.5 * s, "trim", (.93, .78, .60)); q = rect(x, z, 5.6 * s, 5.6 * s, yaw)
-        for k in range(4): merlons(b, q[k], q[(k + 1) % 4], 12.5 * s, .85, 1.0, .5, "rampart", OCH)
-        solid(12 * s, rect(x, z, 5.4 * s, 5.4 * s, yaw))
+        x, z = at(u); obox(b, x, z, 5.4 * s, 5.4 * s, yaw, 0, 13 * s, "rampart", tint, "roof", 6); obox(b, x, z, 5.7 * s, 5.7 * s, yaw, 8.6 * s, 9.5 * s, "zellige", W); obox(b, x, z, 5.9 * s, 5.9 * s, yaw, 13 * s, 13.5 * s, "trim", (.90, .76, .58)); q = rect(x, z, 5.6 * s, 5.6 * s, yaw)
+        for k in range(4): merlons(b, q[k], q[(k + 1) % 4], 13.5 * s, .85, 1.0, .5, "rampart", tint)
+        solid(13 * s, rect(x, z, 5.4 * s, 5.4 * s, yaw))
     for u0, u1 in ((-half, -half + 1.9 * s), (-4.75 * s, -2.7 * s), (2.7 * s, 4.75 * s), (half - 1.9 * s, half)): x, z = at((u0 + u1) / 2); solid(9, rect(x, z, u1 - u0, 2.6, yaw))
     return yaw, at(-half - 5.2 * s), at(half + 5.2 * s)
 def rampart(pts):
@@ -350,6 +399,8 @@ for pl in sorted(marks["Église Saint-Louis d'Anjou"], key=lambda q: -q.area):
     else: obox(b, x, z, w, d, yaw, 0, 8, "deco", (1, .96, .88), "roof", 9.3)
     solid(12, rect(x, z, w * .96, d * .95, yaw))
 
+exec(open(__file__.replace("build_city.py", "stadium.py")).read())
+
 # ------------------------------------------------------------------ the bridge (x = 0, z 288 -> 652)
 BZ0, BZ1, BH = 288.0, 652.0, 11.0
 deck = lambda z: 0 if z <= BZ0 or z >= BZ1 else BH * (1 - math.cos(2 * math.pi * (z - BZ0) / (BZ1 - BZ0))) / 2
@@ -360,7 +411,7 @@ for z0, z1 in zip(Zs, Zs[1:]):
     q4(-7, 7, 0, 0, "asphalt", W); q4(-hw, -7, .14, .14, "paving", W, 5); q4(7, hw, .14, .14, "paving", W, 5)
     for s in (1, -1):
         zz = (z0 + z1) / 2; e = lambda xx, a0, a1, l, t, f: (quad(b, [(xx, y0 + a0, z0), (xx, y1 + a0, z1), (xx, y1 + a1, z1), (xx, y0 + a1, z0)][::f], [(0, 0), ((z1 - z0) / 3, 0), ((z1 - z0) / 3, 1), (0, 1)][::f], l, t))
-        for f in (1, -1): e(s * hw, 0, 1.1, "railing", (.9, .92, .95), f); e(s * hw, -1.5, .14, "trim", (.86, .84, .80), f)
+        for f in (1, -1): e(s * hw, 0, 1.1, "railing", W, f); e(s * hw, -1.5, .14, "trim", (.86, .84, .80), f)
         for f in (1, -1): e(s * 7, 0, .14, "trim", (.8, .8, .78), f)
     q4(hw, -hw, -1.5, -1.5, "trim", (.5, .5, .5))
     if int(z0 / 7) % 1 == 0:
@@ -387,7 +438,7 @@ for (k, ix, iz), b in sorted(bufs.items()):
     if not b.f: continue
     v = np.array(b.v, "f4"); v = np.column_stack([v[:, 0], -v[:, 2], v[:, 1]]).astype("f4"); sz = np.array([len(f) for f in b.f], "i4"); n = len(v)
     me = bpy.data.meshes.new(f"{k}_{ix}_{iz}"); me.vertices.add(n); me.vertices.foreach_set("co", v.ravel()); me.loops.add(n); me.loops.foreach_set("vertex_index", np.arange(n, dtype="i4")); me.polygons.add(len(sz)); me.polygons.foreach_set("loop_start", np.concatenate([[0], np.cumsum(sz)[:-1]]).astype("i4"))
-    uv = np.array(b.uv, "f4"); s0 = np.floor(np.minimum.reduceat(uv, np.concatenate([[0], np.cumsum(sz)[:-1]]), axis=0)); uv = uv - np.repeat(s0, sz, axis=0)
+    uv = np.array(b.uv, "f4"); s0 = np.floor(np.minimum.reduceat(uv, np.concatenate([[0], np.cumsum(sz)[:-1]]), axis=0)); fl_ = np.array(b.l, "f4")[np.concatenate([[0], np.cumsum(sz)[:-1]]), 0] == 60; s0[fl_] = np.floor(s0[fl_] / 2) * 2; s0[np.array(b.l, "f4")[np.concatenate([[0], np.cumsum(sz)[:-1]]), 0] >= 62] = 0; uv = uv - np.repeat(s0, sz, axis=0)
     if uv.max() > 63: print("uv overflow", k, ix, iz, uv.max())
     me.uv_layers.new(name="UVMap").data.foreach_set("uv", (uv / 64).ravel()); l = np.array(b.l, "f4"); me.uv_layers.new(name="UV2").data.foreach_set("uv", np.column_stack([(l[:, 0] + .5) / 64, l[:, 1]]).astype("f4").ravel())
     ca = me.color_attributes.new("Color", "FLOAT_COLOR", "CORNER"); c = np.array(b.c, "f4"); ca.data.foreach_set("color", np.column_stack([c, np.ones(n, "f4")]).ravel()); me.color_attributes.active_color = ca
@@ -397,4 +448,4 @@ json_done = True
 for part, pre in (("city", "c_"), ("detail", "d_")):
     for o in bpy.data.objects: o.select_set(o.name.startswith(pre))
     bpy.ops.export_scene.gltf(filepath=f"{WORK}/{part}_raw.glb", use_selection=True, export_format="GLB", export_yup=True, export_vertex_color="ACTIVE", export_all_vertex_colors=False, export_materials="EXPORT", export_animations=False)
-import json; json.dump(colliders, open(f"{WORK}/extra_colliders.json", "w"))
+import json; json.dump(dict(solids=colliders, stands=stands), open(f"{WORK}/extra_colliders.json", "w"))

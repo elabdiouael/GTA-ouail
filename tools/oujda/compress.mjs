@@ -7,6 +7,6 @@ const [, , input, output] = process.argv;
 await MeshoptEncoder.ready; await MeshoptDecoder.ready;
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder, 'meshopt.decoder': MeshoptDecoder });
 const doc = await io.read(input);
-const opts = { encoder: MeshoptEncoder, level: 'high', quantizePosition: 14, quantizeNormal: 8, quantizeTexcoord: 16, quantizeColor: 8, quantizeWeight: 8, quantizationVolume: 'mesh' };
+const opts = { encoder: MeshoptEncoder, level: 'high', quantizePosition: 16, quantizeNormal: 8, quantizeTexcoord: 16, quantizeColor: 8, quantizeWeight: 8, quantizationVolume: 'mesh' };
 await doc.transform(weld(), meshopt(opts));
 await io.write(output, doc);

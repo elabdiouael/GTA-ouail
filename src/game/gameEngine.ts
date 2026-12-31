@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { N8AOPass } from 'n8ao';
+import { createPuffMaterial } from './puffMaterial';
+import { disposeEnvironments, loadEnvironment } from './environment';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -239,6 +242,9 @@ export class Gta7GameEngine {
 
   private frameId = 0;
   private disposed = false;
+  private pixelRatio = 1;
+  private maxPixelRatio = 1;
+  private pace = { last: 0, sum: 0, n: 0, good: 0 };
   private lastTime = performance.now();
   private elapsed = 0;
   private hudEmitTimer = 0;
@@ -309,7 +315,7 @@ export class Gta7GameEngine {
   private stuntStartZ = 0;
 
   private camYaw = PLAYER_SPAWN.heading;
-  private camPitch = 0.24;
+  private camPitch = 0.1;
   private camPos = new THREE.Vector3(0, 12, 42);
   private camLook = new THREE.Vector3(0, 2, 0);
   private camTrauma = 0;
@@ -423,7 +429,8 @@ export class Gta7GameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.graphics.exposure;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.maxPixelRatio = this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5);
+    this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -436,6 +443,7 @@ export class Gta7GameEngine {
 
     this.envTexture = buildHDRIEnvironment(this.renderer, this.timeOfDay);
     this.scene.environment = this.envTexture;
+    void this.applyPanorama(this.timeOfDay);
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -450,9 +458,14 @@ export class Gta7GameEngine {
 
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      // ambient occlusion grounds every wall, kerb and shoe; it replaces the plain render pass
+      const ao = new N8AOPass(this.scene, this.camera, w, h);
+      Object.assign(ao.configuration, { aoRadius: 1.6, distanceFalloff: 0.8, intensity: 3.2, gammaCorrection: false, halfRes: true });
+      ao.setQualityMode('Medium');
+      ao.configuration.halfRes = true;
+      this.composer.addPass(ao);
 
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.2, 0.32, 0.94);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.22, 0.45, 1.9);
       this.composer.addPass(this.bloomPass);
 
       this.bokehPass = new BokehPass(this.scene, this.camera, {
@@ -466,6 +479,7 @@ export class Gta7GameEngine {
       this.composer.addPass(this.motionBlurPass);
 
       this.composer.addPass(new OutputPass());
+      this.composer.addPass(new SMAAPass());
     }
 
     syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
@@ -484,8 +498,7 @@ export class Gta7GameEngine {
     this.spawnPoliceHelicopter();
     this.spawnPedestrians();
 
-    const pGeo = new THREE.DodecahedronGeometry(0.35, 0);
-    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78 });
+    const pGeo = new THREE.PlaneGeometry(1.15, 1.15), pMat = createPuffMaterial();
     this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, this.particleCount);
     this.particleMesh.frustumCulled = false;
     this.scene.add(this.particleMesh);
@@ -798,7 +811,7 @@ export class Gta7GameEngine {
       this.vehicles.push(v);
     });
     // everyday traffic: a pool of very different vehicles that is recycled around the player
-    const mix: VehicleBrand[] = ['petit_taxi', 'hatch', 'sedan', 'scooter', 'grand_taxi', 'petit_taxi', 'van', 'hatch', 'g63', 'sedan', 'bus', 'petit_taxi', 'triporteur', 'hatch', 'pickup', 'grand_taxi', 'sedan', 'minibus', 'petit_taxi', 'scooter', 'truck', 'hatch', 'grand_taxi', 'petit_taxi', 'sedan', 'porsche', 'scooter', 'van', 'hatch', 'g63', 'triporteur', 'petit_taxi'];
+    const mix: VehicleBrand[] = ['petit_taxi', 'hatch', 's600', 'scooter', 'grand_taxi', 'petit_taxi', 'van', 'hatch', 'g63', 'sedan', 'bus', 'petit_taxi', 'triporteur', 'hatch', 'pickup', 'grand_taxi', 'sedan', 'minibus', 'petit_taxi', 'scooter', 'truck', 'hatch', 'grand_taxi', 'petit_taxi', 'phantom', 'porsche', 'scooter', 'van', 'hatch', 'g63', 'triporteur', 'petit_taxi'];
     mix.slice(0, this.isSoftwareGl ? 14 : mix.length).forEach((brand, i) => {
       const v = this.addVehicle({ id: `traffic_${i}`, brand, x: 0, z: -600 - i * 8, heading: 0, traffic: true, pooled: true });
       this.seatDriver(v); this.vehicles.push(v);
@@ -869,7 +882,7 @@ export class Gta7GameEngine {
     const v = this.activeVehicle;
     if (v) Object.assign(v, { x, z, y: groundHeightAt(x, z) + (v.kind === 'helicopter' ? 14 : 0.2), speed: 0, vx: 0, vz: 0, angularVel: 0, heading: heading ?? 0 });
     this.px = x; this.pz = z; this.py = v ? v.y : groundHeightAt(x, z); this.pvx = this.pvy = this.pvz = 0; this.pHeading = heading ?? 0;
-    this.camYaw = this.pHeading; this.camPitch = 0.22;
+    this.camYaw = this.pHeading; this.camPitch = 0.1;
     if (!v) { this.playerRig.root.position.set(x, this.py, z); this.playerRig.root.rotation.y = this.pHeading; }
     this.snapGameplayCamera();
     this.managePopulation(0, true);
@@ -1008,17 +1021,25 @@ export class Gta7GameEngine {
     this.sunOffset.copy(this.world.sunLight.position);
     this.city?.setNight(tod === 'night' ? 1 : tod === 'sunset' ? 0.55 : tod === 'golden' ? 0.12 : 0);
     setHeadlightBeams(tod === 'night' ? 1 : tod === 'sunset' ? 0.6 : 0);
+    this.city?.sun.value.copy(this.sunOffset).normalize();
     if (this.city) this.scene.remove(this.city.group); // the Solaris material pass must not restyle Oujda
     const nextEnv = buildHDRIEnvironment(this.renderer, tod);
     if (this.envTexture) this.envTexture.dispose();
     this.envTexture = nextEnv;
     this.scene.environment = nextEnv;
+    void this.applyPanorama(tod);
     applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.isSoftwareGl);
     syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
     if (this.city) this.scene.add(this.city.group);
     this.worldClockMinutes =
       tod === 'golden' ? 17 * 60 + 20 : tod === 'noon' ? 12 * 60 + 30 : tod === 'sunset' ? 19 * 60 + 45 : 23 * 60 + 15;
     this.emitHud();
+  }
+
+  /** Swaps the painted studio reflections for a real outdoor panorama as soon as it has loaded. */
+  private async applyPanorama(tod: TimeOfDay) {
+    const env = await loadEnvironment(this.renderer, tod);
+    if (env && this.timeOfDay === tod && !this.disposed) this.scene.environment = env;
   }
 
   public updateGraphics(patch: Partial<GraphicsSettings>) {
@@ -1406,9 +1427,10 @@ export class Gta7GameEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      p.vy -= 4.5 * dt;
+      const smoke = p.size >= 0.55;                 // big puffs rise and swell, small bits fall
+      p.vy -= smoke ? p.vy * 0.9 * dt : 4.5 * dt;
       const t = p.life / p.maxLife;
-      const s = p.size * (0.4 + t * 0.9);
+      const s = smoke ? p.size * (0.9 + (1 - t) * 2.4) * Math.min(1, t * 2.5) : p.size * (0.4 + t * 0.9);
       _v1.set(p.x, p.y, p.z);
       _scale.set(s, s, s);
       _mat4.compose(_v1, _quat.identity(), _scale);
@@ -1561,9 +1583,28 @@ export class Gta7GameEngine {
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
     } else {
+      this.keepPace();
       this.frameId = requestAnimationFrame(this.tick);
     }
   };
+
+  /** Trades resolution for smoothness: drops quickly below ~42 fps, climbs back slowly when there is room. */
+  private keepPace() {
+    const now = performance.now(), ms = now - this.pace.last, p = this.pace;
+    p.last = now;
+    if (ms > 250 || this.gameState !== 'playing') { p.sum = p.n = 0; return; }   // tab switch, menus
+    p.sum += ms;
+    if (++p.n < 50) return;
+    const avg = p.sum / p.n; p.sum = p.n = 0;
+    p.good = avg < 17.5 ? p.good + 1 : 0;
+    let next = this.pixelRatio;
+    if (avg > 24) next = Math.max(0.6, this.pixelRatio * (avg > 40 ? 0.75 : 0.87));
+    else if (p.good >= 6) { next = Math.min(this.maxPixelRatio, this.pixelRatio * 1.1); p.good = 0; }
+    if (Math.abs(next - this.pixelRatio) < 0.02) return;
+    this.pixelRatio = next;
+    this.renderer.setPixelRatio(next);
+    this.composer?.setPixelRatio(next);
+  }
 
   private updateTitleFlyover(dt: number) {
     const angle = this.elapsed * 0.14;
@@ -3622,7 +3663,7 @@ export class Gta7GameEngine {
         v.smokeTimer -= dt;
         if (v.smokeTimer <= 0) {
           v.smokeTimer = 0.11;
-          this.spawnParticle(v.x, v.y + 1.0, v.z, (Math.random() - 0.5) * 0.9, 2.5, (Math.random() - 0.5) * 0.9, 0.7, 0.85, 0x111827);
+          this.spawnParticle(v.x, v.y + 1.0, v.z, (Math.random() - 0.5) * 0.9, 2.5, (Math.random() - 0.5) * 0.9, 0.7, 1.7, 0x2a2c30);
         }
         continue;
       }
@@ -4361,15 +4402,15 @@ export class Gta7GameEngine {
     const tz = inCar ? this.activeVehicle!.z : this.pz;
 
     const sprintFov = !inCar && speed > 7.5 ? 4.5 : 0;
-    const targetFov = inCar ? 60 + Math.min(18, speed * 0.28) : this.rightMouseDown ? 46 : 60 + sprintFov;
+    const targetFov = inCar ? 60 + Math.min(18, speed * 0.28) : this.rightMouseDown ? 44 : 58 + sprintFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-7 * dt));
       this.camera.updateProjectionMatrix();
     }
 
     const long = inCar ? this.activeVehicle!.halfL : 0;
-    let dist = inCar ? (isHeli ? 14.5 : 4.9 + long * 1.45) : this.rightMouseDown ? 2.95 : 5.1;
-    let heightOff = inCar ? (isHeli ? 5.2 : 2.9 + Math.max(0, long - 2.6) * 0.55) : 1.22;
+    let dist = inCar ? (isHeli ? 14.5 : 4.9 + long * 1.45) : this.rightMouseDown ? 1.95 : 3.7;
+    let heightOff = inCar ? (isHeli ? 5.2 : 2.9 + Math.max(0, long - 2.6) * 0.55)   : this.rightMouseDown ? 0.16 : 0.34;
     if (this.cameraMode === 'cinematic') {
       dist *= 1.45;
       heightOff *= 1.35;
@@ -4384,14 +4425,14 @@ export class Gta7GameEngine {
     let desiredZ = tz - Math.cos(this.camYaw) * dist * cosP;
     let desiredY = ty + heightOff + dist * sinP;
 
-    if (!inCar && !this.vehicleEntry && (this.rightMouseDown || this.mouseAimLocked)) {
-      const shoulder = this.rightMouseDown ? 0.68 : 0.44;
-      desiredX += Math.cos(this.camYaw) * shoulder;
-      desiredZ -= Math.sin(this.camYaw) * shoulder;
+    if (!inCar && !this.vehicleEntry) {
+      const shoulder = this.rightMouseDown ? 0.52 : 0.4;
+      desiredX -= Math.cos(this.camYaw) * shoulder;             // over the right shoulder, where the gun is
+      desiredZ += Math.sin(this.camYaw) * shoulder;
     }
 
     const groundUnderCam = groundHeightAt(desiredX, desiredZ);
-    desiredY = Math.max(groundUnderCam + 0.9, desiredY);
+    desiredY = Math.max(groundUnderCam + (inCar ? 0.9 : 0.4), desiredY);
 
     const k = this.cameraMode === 'hood' && inCar ? 28 : this.mouseAimLocked ? 18 : 11;
     const alpha = 1 - Math.exp(-k * dt);
@@ -4574,6 +4615,7 @@ export class Gta7GameEngine {
 
   public dispose() {
     this.disposed = true;
+    disposeEnvironments();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
 

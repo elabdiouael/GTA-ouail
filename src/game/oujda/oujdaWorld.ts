@@ -18,6 +18,8 @@ export interface OujdaCityFile {
   trees: [number, number, number, number][];
   lamps: [number, number, number][];
   stops: [number, number][];
+  /** stepped seating: height rises row by row away from the polyline */
+  stands?: { line: number[]; depth: number; rows: number; tread: number; base: number; rise: number; c: [number, number] }[];
   attribution: string;
 }
 export const BRIDGE = { z0: 288, z1: 652, half: 9, height: 11 };
@@ -27,10 +29,27 @@ export const onBridge = (x: number, z: number) => Math.abs(x) <= BRIDGE.half + 0
 const coastZ = (x: number) => 640 + 16 * Math.sin(x / 130) + 9 * Math.sin(x / 47 + 1) + Math.max(0, Math.abs(x) - 900) * 0.12;
 
 export type Surface = 'water' | 'road' | 'pavement' | 'grass' | 'sand';
-const NAMES: Surface[] = ['water', 'road', 'pavement', 'grass', 'sand'];
-const HEIGHT = [-6, 0, 0.12, 0.12, -0.05];
+const NAMES: Surface[] = ['water', 'road', 'pavement', 'grass', 'sand', 'grass'];
+const HEIGHT = [-6, 0, 0.12, 0.12, -0.05, 0.12];
+const LAWN = 5;
 
 export interface OujdaPlace { name: string; subtitle: string; x: number; z: number }
+
+function standHeight(s: NonNullable<OujdaCityFile['stands']>[number], x: number, z: number): number {
+  const p = s.line, n = p.length / 2 - 1;
+  let best = Infinity, d = -1;
+  for (let i = 0; i < n; i++) {
+    const ax = p[i * 2], az = p[i * 2 + 1], ex = p[i * 2 + 2] - ax, ez = p[i * 2 + 3] - az, l2 = ex * ex + ez * ez || 1;
+    const raw = ((x - ax) * ex + (z - az) * ez) / l2, t = Math.max(0, Math.min(1, raw)), q = Math.hypot(x - ax - ex * t, z - az - ez * t);
+    if (q >= best) continue;
+    best = q; d = -1;
+    if ((i === 0 && raw < 0) || (i === n - 1 && raw > 1)) continue;             // past the end walls
+    const side = (px: number, pz: number) => (px - ax) * ez - (pz - az) * ex;
+    if (side(x, z) * side(s.c[0], s.c[1]) < 0) d = q;
+  }
+  if (d < 0 || d > s.depth) return 0;
+  return s.base + Math.min(s.rows - 1, Math.floor(d / s.tread)) * s.rise;
+}
 
 export class OujdaWorld {
   readonly graph = new RoadGraph();
@@ -40,6 +59,8 @@ export class OujdaWorld {
   /** node id of the bridge landing */
   readonly bridgeNode: number;
   private raster: Uint8Array; private rx: number; private rz: number; private rw: number; private rh: number;
+
+  private stands: { x0: number; z0: number; x1: number; z1: number; at: (x: number, z: number) => number }[] = [];
 
   constructor(readonly file: OujdaCityFile, surface: ArrayBuffer) {
     const [x0, z0, x1, z1] = file.bounds;
@@ -53,6 +74,11 @@ export class OujdaWorld {
     const big = new Set(['trunk', 'primary', 'secondary'].map((c) => file.classes.indexOf(c)));
     for (const [a, b, c, ow, w, n, mid] of file.edges) this.graph.addEdge(a, b, mid, { oneway: !!ow, width: w, speed: file.speed[c], name: file.names[n], big: big.has(c) });
     file.signals.forEach((n) => this.graph.signals.add(n));
+    for (const s of file.stands ?? []) {
+      let x0 = 1e9, z0 = 1e9, x1 = -1e9, z1 = -1e9;
+      for (let i = 0; i < s.line.length; i += 2) { x0 = Math.min(x0, s.line[i]); x1 = Math.max(x1, s.line[i]); z0 = Math.min(z0, s.line[i + 1]); z1 = Math.max(z1, s.line[i + 1]); }
+      this.stands.push({ x0: x0 - s.depth, z0: z0 - s.depth, x1: x1 + s.depth, z1: z1 + s.depth, at: (x, z) => standHeight(s, x, z) });
+    }
     this.places = file.places.map(([name, subtitle, x, z]) => ({ name, subtitle, x, z }));
     this.bridgeNode = file.nodes.findIndex(([x, z]) => x === 0 && z === 640);
   }
@@ -63,7 +89,13 @@ export class OujdaWorld {
     if (i < 0 || j < 0 || i >= this.rw || j >= this.rh) return z > coastZ(x) ? 'grass' : 'water';
     return NAMES[this.raster[j * this.rw + i]];
   }
+  /** mown grass (parks, pitches), as opposed to fields and bare plots */
+  isLawn(x: number, z: number): boolean {
+    const i = Math.floor(x - this.rx), j = Math.floor(z - this.rz);
+    return i >= 0 && j >= 0 && i < this.rw && j < this.rh && this.raster[j * this.rw + i] === LAWN;
+  }
   heightAt(x: number, z: number): number {
+    for (const s of this.stands) if (x > s.x0 && x < s.x1 && z > s.z0 && z < s.z1) { const h = s.at(x, z); if (h > 0) return h; }
     if (onBridge(x, z)) { const d = bridgeDeck(z); if (z < 640 || d > 0.1) return d + (Math.abs(x) > 7 ? 0.14 : 0); }
     const c = coastZ(x);
     if (z < c) return Math.max(-6.5, -0.05 - (c - z) * 0.154);

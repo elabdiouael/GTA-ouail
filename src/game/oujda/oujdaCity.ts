@@ -3,70 +3,16 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OujdaWorld, fetchBin } from './oujdaWorld';
+import { createCityDepthMaterial, createCityMaterial, loadCityTextures } from './cityMaterial';
+import { LawnField } from './lawnField';
 
-const LAYERS = 28, COLS = 7, SIZE = 512, TILE = 264;
+const TILE = 264;
 
-async function textureArray(url: string, srgb: boolean, aniso: number, size: number): Promise<THREE.DataArrayTexture> {
-  const img = await new THREE.ImageLoader().loadAsync(url);
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  const g = c.getContext('2d', { willReadFrequently: true })!;
-  const data = new Uint8Array(size * size * 4 * LAYERS);
-  for (let i = 0; i < LAYERS; i++) {
-    g.drawImage(img, (i % COLS) * SIZE, Math.floor(i / COLS) * SIZE, SIZE, SIZE, 0, 0, size, size);
-    data.set(g.getImageData(0, 0, size, size).data, i * size * size * 4);
-  }
-  const t = new THREE.DataArrayTexture(data, size, size, LAYERS);
-  t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType;
-  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
-  t.generateMipmaps = true; t.anisotropy = aniso; t.needsUpdate = true;
-  return t;
-}
-
-export function createFacadeMaterial(albedo: THREE.DataArrayTexture, mask: THREE.DataArrayTexture, night: { value: number }): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, side: THREE.DoubleSide, name: 'oujda_facade' });
-  m.shadowSide = THREE.BackSide;
-  m.onBeforeCompile = (s) => {
-    s.uniforms.uAlb = { value: albedo }; s.uniforms.uMask = { value: mask }; s.uniforms.uNight = night;
-    s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 uv1; varying vec2 vFuv; varying vec3 vFw; varying vec2 vLay;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFuv = uv * 64.0; vLay = uv1; vFw = (modelMatrix * vec4(position, 1.0)).xyz;');
-    s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>
-        precision highp sampler2DArray;
-        uniform sampler2DArray uAlb, uMask; uniform float uNight; varying vec2 vFuv; varying vec3 vFw; varying vec2 vLay;
-        float fh(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
-        float fn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(fh(i), fh(i+vec2(1,0)), f.x), mix(fh(i+vec2(0,1)), fh(i+vec2(1,1)), f.x), f.y); }`)
-      .replace('#include <color_fragment>', `
-        float lay = floor(vLay.x * 64.0);
-        vec3 fuv = vec3(vFuv, lay);
-        vec4 fm = texture(uMask, fuv);
-        vec3 fa = texture(uAlb, fuv).rgb;
-        float macro = 0.86 + 0.28 * mix(fn(vFw.xz * 0.043 + vFw.y * 0.05), fn(vFw.xz * 0.21 + vFw.y * 0.17), 0.4);
-        diffuseColor.rgb = fa * mix(vec3(1.0), vColor.rgb, fm.b) * mix(1.0, macro, fm.b);
-        float fGlass = smoothstep(0.75, 0.95, fm.r);`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(0.93 - 0.12 * float(lay == 18.0), 0.10, fGlass); if (lay == 23.0) roughnessFactor = 0.42;')
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = fGlass * (lay == 5.0 ? 0.72 : 0.42);')
-      .replace('#include <normal_fragment_maps>', `
-        { float fd = length(vViewPosition); if (fd < 90.0) {
-          float hh = fm.g * mix(0.075, 0.02, step(17.5, lay) * step(lay, 21.5)) * (1.0 - fd / 90.0);
-          vec3 sx = dFdx(-vViewPosition), sy = dFdy(-vViewPosition); vec3 r1 = cross(sy, normal), r2 = cross(normal, sx); float det = dot(sx, r1);
-          vec2 dh = vec2(dFdx(hh), dFdy(hh)); normal = normalize(abs(det) * normal - sign(det) * (dh.x * r1 + dh.y * r2)); } }`)
-      .replace('#include <emissivemap_fragment>', `
-        if (uNight > 0.01) {
-          bool shop = lay > 8.5 && lay < 13.5; bool arc = lay == 16.0;
-          vec2 cell = shop || arc ? vec2(floor(vFuv.x * 3.0), 7.0) : floor(vFuv * 3.0);
-          float rnd = fh(cell * 0.137 + floor(vLay.y * 31.0 + 0.5) * 0.231);
-          float lit = shop ? step(rnd, 0.82) : arc ? 1.0 : lay == 27.0 ? 1.0 : step(rnd, 0.40);
-          vec3 warm = mix(vec3(1.0, 0.66, 0.32), vec3(0.86, 0.93, 1.0), step(0.72, fract(rnd * 17.3)));
-          totalEmissiveRadiance += fGlass * lit * uNight * (shop ? (fa * 2.4 + 0.10) * vec3(1.0, 0.9, 0.74) : warm * (lay == 27.0 ? 0.9 : 0.62) * (0.45 + fa));
-          if (shop) totalEmissiveRadiance += smoothstep(0.3, 0.44, fm.r) * (1.0 - smoothstep(0.52, 0.62, fm.r)) * fa * 1.5 * uNight * lit;
-        }`);
-  };
-  m.customProgramCacheKey = () => 'oujda_facade_v1';
-  return m;
+/** 1024 px layers need about half a gigabyte of video memory; laptops with shared memory get 512. */
+function textureSize(renderer: THREE.WebGLRenderer): number {
+  const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
+  return /nvidia|geforce|rtx|radeon rx|apple m|arc\(tm\) a|swiftshader/i.test(name) ? 1024 : 512;
 }
 
 interface Kind { parts: THREE.InstancedMesh[]; items: Map<number, Float32Array[]>; radius: number; max: number }
@@ -74,6 +20,9 @@ interface Kind { parts: THREE.InstancedMesh[]; items: Map<number, Float32Array[]
 export class OujdaCity {
   readonly group = new THREE.Group();
   readonly night = { value: 0 };
+  /** direction towards the sun, for the relief shadows */
+  readonly sun = { value: new THREE.Vector3(0.4, 0.8, 0.4) };
+  private lawn: LawnField | null = null;
   readyDetail = false;
   /** [x, y, z, yaw] of every bench, for people who want to sit */
   benches: number[][] = [];
@@ -97,27 +46,28 @@ export class OujdaCity {
 
   static async load(world: OujdaWorld, renderer: THREE.WebGLRenderer, lowEnd: boolean, onProgress?: (f: number) => void, base = '/world/oujda/'): Promise<OujdaCity> {
     const city = new OujdaCity(world, lowEnd);
-    let done = 0; const step = <T,>(p: Promise<T>) => p.then((v) => { onProgress?.(++done / 5); return v; });
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    let done = 0; const step = <T,>(p: Promise<T>) => p.then((v) => { onProgress?.(++done / 4); return v; });
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), aniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
     const glb = (n: string) => fetchBin(base + n).then((b) => loader.parseAsync(b, ''));
     const detail = lowEnd ? null : fetchBin(base + 'detail.bin');
-    const [core, props, albedo, mask] = await Promise.all([step(glb('city.bin')), step(glb('props.bin')), step(textureArray(base + 'facade_albedo.jpg', true, aniso, lowEnd ? 256 : SIZE)), step(textureArray(base + 'facade_mask.jpg', false, 2, 256))]);
-    const mat = createFacadeMaterial(albedo, mask, city.night);
+    const [core, props, tex] = await Promise.all([step(glb('city.bin')), step(glb('props.bin')), step(loadCityTextures(base, aniso, lowEnd ? 256 : textureSize(renderer)))]);
+    const mat = createCityMaterial(tex, { night: city.night, sun: city.sun }, !lowEnd), depth = lowEnd ? undefined : createCityDepthMaterial(tex);
     city.addTiles(core.scene, mat, false);
     city.buildProps(props.scene);
+    if (!lowEnd) { city.lawn = new LawnField(world, city.sun); city.group.add(city.lawn.mesh); }
     onProgress?.(1);
-    detail?.then((b) => loader.parseAsync(b, '')).then((d) => { city.addTiles(d.scene, mat, true); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
+    detail?.then((b) => loader.parseAsync(b, '')).then((d) => { city.addTiles(d.scene, mat, true, depth); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
     return city;
   }
 
-  private addTiles(src: THREE.Object3D, mat: THREE.Material, detail: boolean) {
+  private addTiles(src: THREE.Object3D, mat: THREE.Material, detail: boolean, depth?: THREE.Material) {
     const list: THREE.Mesh[] = [];
     src.traverse((o) => { if ((o as THREE.Mesh).isMesh) list.push(o as THREE.Mesh); });
     src.updateMatrixWorld(true);
     for (const m of list) {
       const [, i, j] = (m.name || m.parent?.name || '').split('_').map(Number);
       m.applyMatrix4(m.parent?.matrixWorld ?? new THREE.Matrix4());
-      m.material = mat; m.castShadow = i !== 99; m.receiveShadow = true;
+      m.material = mat; m.castShadow = i !== 99; if (depth) m.customDepthMaterial = depth; m.receiveShadow = true;
       m.matrixAutoUpdate = false; m.updateMatrix(); m.raycast = () => {};
       this.group.add(m); m.updateMatrixWorld(true);
       if (i !== 99) { this.tiles.push({ mesh: m, x: (i + 0.5) * TILE, z: (j + 0.5) * TILE, detail }); m.visible = false; }
@@ -158,12 +108,18 @@ export class OujdaCity {
         let material: THREE.Material = solid;
         if (n === 'light') material = this.lightMat;
         if (n === 'leaf') {
-          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9 });
+          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.36, side: THREE.DoubleSide, roughness: 0.72 });
+            if (this.leafMat.map) this.leafMat.map.anisotropy = 4;
             // branches between the camera and the player dissolve instead of filling the screen
             this.leafMat.onBeforeCompile = (sh) => {
               sh.fragmentShader = sh.fragmentShader.replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
               float near = length(vViewPosition);
-              if (near < 9.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) > smoothstep(3.5, 9.0, near)) discard;`);
+              if (near < 4.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) > smoothstep(1.2, 4.0, near)) discard;`)
+                // sun shining through the leaves
+                .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+              #if NUM_DIR_LIGHTS > 0
+              { float thru = pow(saturate(dot(normalize(vViewPosition), -directionalLights[0].direction)), 2.0); reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.9, 1.0, 0.35) * directionalLights[0].color * (0.05 + 0.16 * thru); }
+              #endif`);
             };
           }
           material = this.leafMat;
@@ -222,6 +178,7 @@ export class OujdaCity {
       });
       this.bulbs.instanceMatrix.needsUpdate = true; this.bulbs.instanceColor!.needsUpdate = true;
     }
+    this.lawn?.update(x, z, time);
     if (Math.hypot(x - this.lastX, z - this.lastZ) < 18) return;
     this.lastX = x; this.lastZ = z;
     for (const t of this.tiles) { const d = Math.max(Math.abs(t.x - x), Math.abs(t.z - z)) - TILE / 2; t.mesh.visible = d < (t.detail ? 170 : this.lowEnd ? 520 : 1500); }

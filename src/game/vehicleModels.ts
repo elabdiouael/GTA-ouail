@@ -49,6 +49,8 @@ export const VEHICLE_SPECS: Record<VehicleBrand, VehicleSpec> = {
   grand_taxi: V('Grand Taxi 240', 'taxi', 1.79, 4.72, 0.325, [0.38, 0.5, 0.08], 1500, 47, 16, 2.7, [0xe9e4d4, 0xf0eee6, 0xd9cfae]),
   sedan: V('Berline', 'sedan', 1.8, 4.55, 0.32, [0.38, 0.48, 0.05], 1450, 55, 22, 2.9),
   hatch: V('Citadine', 'sedan', 1.74, 3.95, 0.3, [0.36, 0.5, 0.08], 1120, 50, 21, 3.2),
+  s600: V('Mercedes S600', 'sedan', 1.89, 5.21, 0.345, [0.4, 0.5, 0.06], 2190, 64, 25, 2.8, [0x3a3f45, 0x15171b, 0x8d9298, 0x1f2c44, 0x5a1a20]),
+  phantom: V('Rolls Phantom', 'sedan', 1.99, 5.83, 0.395, [0.42, 0.6, 0.06], 2560, 62, 23, 2.4, [0x1b1d22, 0x24324e, 0x4a1420, 0xe9ebee]),
   g63: V('G63', 'suv', 1.92, 4.6, 0.4, [0.42, 0.82, 0.3], 2500, 56, 24, 2.6, [0x15171b, 0x2c3036, 0xe9ebee, 0x3f5a48, 0x6f757d]),
   pickup: V('Pickup 4x4', 'pickup', 1.88, 5.2, 0.39, [0.4, 0.78, 0.28], 2050, 50, 20, 2.6, [0xe9ebee, 0xa9adb3, 0x7a1420, 0x24406e, 0x2c3036]),
   van: V('Fourgonnette', 'van', 1.92, 4.95, 0.335, [0.42, 0.84, 0.98], 1900, 44, 15, 2.4, [0xf2f3f4, 0xe4e6e8, 0x3d5f8f, 0xc9bda6]),
@@ -349,7 +351,7 @@ export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures
   const spec = VEHICLE_SPECS[brand], kit = sharedKit(), heli = spec.kind === 'helicopter', police = spec.kind === 'police' || spec.kind === 'swat' || brand === 'police_heli';
   const root = new THREE.Group(), bodyGroup = new THREE.Group(); root.add(bodyGroup);
   const matte = spec.kind === 'swat' || spec.kind === 'truck' || spec.kind === 'bus' || spec.kind === 'moto';
-  const paintMat = new THREE.MeshPhysicalMaterial({ color: colorHex, metalness: matte ? 0.15 : 0.35, roughness: matte ? 0.42 : 0.28, clearcoat: matte ? 0.4 : 1, clearcoatRoughness: matte ? 0.25 : 0.05, envMapIntensity: 0.95, side: THREE.DoubleSide, name: 'vehicle_paint' });
+  const paintMat = new THREE.MeshPhysicalMaterial({ color: colorHex, metalness: matte ? 0.15 : 0.35, roughness: matte ? 0.42 : 0.16, ior: matte ? 1.5 : 2.1, clearcoat: matte ? 0.4 : 1, clearcoatRoughness: matte ? 0.25 : 0.05, envMapIntensity: 0.95, side: THREE.DoubleSide, name: 'vehicle_paint' });
   const { mat: lampMat, handle } = lampMaterial();
   const contactShadow = new THREE.Mesh(kit.plane, new THREE.MeshBasicMaterial({ map: textures.contactShadowMap, transparent: true, opacity: 0.72, depthWrite: false }));
   contactShadow.rotation.x = -Math.PI / 2; contactShadow.scale.set(spec.halfW * 2.76, spec.halfL * 2.56, 1); contactShadow.position.y = 0.03; root.add(contactShadow);

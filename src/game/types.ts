@@ -30,6 +30,8 @@ export type VehicleBrand =
   | 'petit_taxi'
   | 'sedan'
   | 'hatch'
+  | 's600'
+  | 'phantom'
   | 'grand_taxi'
   | 'pickup'
   | 'van'

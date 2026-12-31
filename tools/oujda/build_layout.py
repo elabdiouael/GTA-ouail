@@ -16,12 +16,16 @@ WORK, OUT = sys.argv[1], sys.argv[2]
 LON0, LAT0, OX, OZ = -1.9174, 34.6825, 0.0, 2130.0
 KX = 111320 * math.cos(math.radians(LAT0)); KZ = 110922
 W, E, S, N = -1.9318, -1.9030, 34.6715, 34.6935
+W2, E2, S2 = -1.9378, -1.9245, 34.6562                      # south-west extension down to the Stade d'Honneur
 px = lambda lon: (lon - LON0) * KX + OX
 pz = lambda lat: -(lat - LAT0) * KZ + OZ
-AREA = box(px(W), pz(N), px(E), pz(S))
+AREA = box(px(W), pz(N), px(E), pz(S)).union(box(px(W2), pz(S) - 60, px(E2), pz(S2)))
 print("area", [round(v) for v in AREA.bounds])
 rng = random.Random(994)   # the year Oujda was founded
-rd = lambda n: pq.read_table(f"{WORK}/oujda_{n}.parquet").to_pylist()
+def rd(n):
+    """both extracts, without the features they share"""
+    a = pq.read_table(f"{WORK}/oujda_{n}.parquet").to_pylist(); ids = {q["id"] for q in a}
+    return a + [q for q in pq.read_table(f"{WORK}/ext/oujda_{n}.parquet").to_pylist() if q["id"] not in ids]
 
 def geom(rec):
     g = shapely.from_wkb(rec["geometry"])
@@ -125,13 +129,18 @@ nodes["bridge"] = (0.0, 640.0); ap = dict(a="bridge", b=tgt, g=appr, cls="trunk"
 edges.append(ap); allroads.append(ap)
 segs.append(dict(cls="trunk", name="Route de Saïdia", ow=False, g=appr, con=[], link=False))
 road_lines = [(s["g"] if s["name"] == "Route de Saïdia" else s["g"].intersection(AREA), WIDTH[s["cls"]] * (0.72 if s["ow"] and s["cls"] in ("trunk", "primary", "secondary") else 1), s["cls"]) for s in segs]
-road_poly = unary_union([g.buffer(w / 2, cap_style="round", join_style="round", quad_segs=3) for g, w, c in road_lines if c != "pedestrian" and not g.is_empty])
-road_poly = road_poly.buffer(1.4, quad_segs=2).buffer(-1.4, quad_segs=2)      # round junction corners
-road_poly = road_poly.simplify(0.18).intersection(FULL).buffer(0)
+road_poly = unary_union([g.buffer(w / 2, cap_style="round", join_style="round", quad_segs=5) for g, w, c in road_lines if c != "pedestrian" and not g.is_empty])
+road_poly = road_poly.buffer(3.2, quad_segs=4).buffer(-3.2, quad_segs=4).buffer(-1, quad_segs=3).buffer(1, quad_segs=3)      # round junction corners
+road_poly = road_poly.simplify(0.07).intersection(FULL).buffer(0)
 road_poly = unary_union([Polygon(p.exterior, [h for h in p.interiors if Polygon(h).area > 9]) for p in polys(road_poly)])
+# Stade d'Honneur: the mapped outline, pitch and stands; u = across the pitch (east), v = along it (south)
+lu = [(r, geom(r)) for r in rd("lu")]; near_st = Point(-1561, 4669)
+STADE_LOT = next(g for r, g in lu if r["class"] == "stadium" and "Honneur" in name(r))
+c_ = min((g for r, g in lu if r["class"] == "pitch" and 7000 < g.area < 7200), key=lambda g: g.distance(near_st)); STADE_PITCH = c_
+STADE = dict(lot=STADE_LOT, pitch=c_, c=c_.minimum_rotated_rectangle.centroid.coords[0], long=(0.29367727, 0.95590463), field=next(g for r, g in lu if r["class"] == "pitch" and 6800 < g.area < 6950 and g.distance(near_st) < 400), municipal=next(g for r, g in lu if r["class"] == "pitch" and g.distance(Point(1102, 1771)) < 1))
 GREEN = {"garden", "grass", "park", "meadow", "playground", "pitch", "cemetery", "grave_yard", "village_green", "recreation_ground"}
 green = unary_union([geom(r).buffer(0) for r in rd("lu") if r["class"] in GREEN and "olygon" in geom(r).geom_type]).intersection(land).difference(road_poly.buffer(2.2)).buffer(-0.3).buffer(0.0)
-green = unary_union([p for p in polys(green.simplify(0.5)) if p.area > 25])
+green = unary_union([p for p in polys(green.simplify(0.5)) if p.area > 25]).difference(STADE_LOT.buffer(2))
 pitch = unary_union([geom(r).buffer(0) for r in rd("lu") if r["class"] == "pitch" and "olygon" in geom(r).geom_type]).intersection(green)
 fields = FULL.intersection(land).difference(AREA.buffer(6)).difference(road_poly.buffer(1.5)).difference(sand)
 basins = [p for r in rd("w") if r["class"] == "basin" for p in polys(geom(r)) if AREA.contains(p)]
@@ -139,7 +148,7 @@ basins = [p for r in rd("w") if r["class"] == "basin" for p in polys(geom(r)) if
 # ------------------------------------------------------------------ buildings
 PLACES = [("Bab Sidi Abdelwahab", "Porte Est de la Médina", -1.9101, 34.6798), ("Bab El Gharbi", "Porte Ouest & Remparts", -1.9159, 34.6773), ("Médina d'Oujda", "Souks & Grande Mosquée", -1.9131, 34.6789),
   ("Place du 16 Août", "Tour de l'Horloge", -1.9152, 34.6829), ("Boulevard Mohammed V", "Cafés & Arcades", -1.9178, 34.6815), ("Gare d'Oujda", "Place de la Gare", -1.9232, 34.6808),
-  ("Théâtre Mohammed VI", "Place du 3 Mars", -1.9296, 34.6785), ("Souk El Fellah", "Souks de l'Est", -1.9047, 34.6805), ("Stade d'Honneur", "Quartier du Stade", -1.9054, 34.6859),
+  ("Théâtre Mohammed VI", "Place du 3 Mars", -1.9296, 34.6785), ("Souk El Fellah", "Souks de l'Est", -1.9047, 34.6805), ("Stade d'Honneur", "Complexe Sportif d'Oujda", -1.93515, 34.66096), ("Stade Municipal", "Rue Yanaoun", -1.9054, 34.6859), ("Boulevard El Kadiri", "Hay Al Qods", -1.92937, 34.6631), ("Place 20 Août", "Quartier Sud-Ouest", -1.93258, 34.66834),
   ("Place Ziri Ibn Attia", "Oujda Nord", -1.9183, 34.6905), ("Parc Lalla Aïcha", "Jardins & Piscine", -1.9056, 34.6732), ("Hôpital El Farabi", "Quartier Sud", -1.9143, 34.6750), ("Place Jeddah", "Marché Couvert", -1.9160, 34.6845)]
 places = [(n, s, px(lo), pz(la)) for n, s, lo, la in PLACES]
 near = lambda x, z: min(places, key=lambda p: (p[2] - x) ** 2 + (p[3] - z) ** 2)[0]
@@ -155,7 +164,7 @@ for r in rd("b"):
     if r["is_underground"]: continue
     nm = name(r)
     for p in polys(geom(r).buffer(0)):
-        if not AREA.contains(p) or p.area < 18: continue
+        if not AREA.contains(p) or p.area < 18 or p.intersects(STADE_LOT): continue
         raw.append((p, r, nm))
 marks = [dict(name=nm, poly=p, h=r["height"]) for p, r, nm in raw if nm in LANDMARK]
 mark_u = unary_union([m["poly"].minimum_rotated_rectangle.buffer(5) for m in marks])
@@ -214,14 +223,36 @@ for blk in polys(free.difference(unary_union(cuts)).buffer(-.4).buffer(.4)):
                 if q.area < 24: continue
                 q = shapely.geometry.polygon.orient(q.simplify(.4)); bld.append(dict(p=q, h=4.9 + 3.1 * (1 + (rng.random() > .72) - (rng.random() > .86)), zone="medina", name="", mosque=False, cls="house", seed=rng.randrange(1 << 16)))
 print("medina infill", len(bld) - n0)
+# whole quarters are missing from the extract too: terraces of narrow houses along the empty streets
+used = unary_union([geom(r).buffer(0) for r in rd("lu") if "olygon" in geom(r).geom_type and r["class"] not in ("residential", "commercial", "retail", "industrial", "construction")] + [STADE_LOT.buffer(12), MEDINA.buffer(12), mark_u.buffer(30), green.buffer(3), Point(px(-1.9232), pz(34.6808)).buffer(60)] + [unary_union([p for p in polys(geom(r).buffer(0))]) for r in rd("w")])
+tr2 = STRtree([b["p"] for b in bld]); n1 = len(bld)
+for blk in polys(AREA.buffer(-8).difference(road_poly.buffer(1.9, quad_segs=1)).difference(used)):
+    if blk.area < 350 or blk.area > 52000: continue
+    mine = [bld[k]["p"] for k in tr2.query(blk, predicate="intersects")]; cover = sum(q.intersection(blk).area for q in mine) / blk.area
+    if cover > .42: continue
+    body = blk.difference(unary_union([q.buffer(1.2, join_style="mitre") for q in mine])).buffer(-.6).buffer(.6)
+    mr = blk.minimum_rotated_rectangle.exterior.coords; e0 = (mr[1][0] - mr[0][0], mr[1][1] - mr[0][1]); e1 = (mr[2][0] - mr[1][0], mr[2][1] - mr[1][1]); L0, L1 = math.hypot(*e0), math.hypot(*e1)
+    if L1 > L0: e0, e1, L0, L1 = e1, e0, L1, L0; o = mr[1]
+    else: o = mr[0]
+    if o is mr[1]: e1 = (-e1[0], -e1[1])                    # keep both axes pointing into the block
+    ux, uz, vx, vz = e0[0] / L0, e0[1] / L0, e1[0] / L1, e1[1] / L1; v = 0.0; k = 0
+    while v < L1 - 5:                                        # two back-to-back rows, then a lane
+        dep = 11.5 if L1 - v > 15 else L1 - v; u = 0.0
+        while u < L0 - 4:
+            w = rng.uniform(7.5, 11.5)
+            q = Polygon([(o[0] + ux * a + vx * b_, o[1] + uz * a + vz * b_) for a, b_ in ((u, v), (u + w, v), (u + w, v + dep), (u, v + dep))]).intersection(body); q = max(polys(q), key=lambda a: a.area, default=None); u += w
+            if q is None or q.area < 42 or rng.random() < .07: continue
+            q = shapely.geometry.polygon.orient(q.simplify(.4)); kk = rng.random(); zone = near(*q.centroid.coords[0]); bld.append(dict(p=q, h=4.9 + 3.1 * (1 + (kk > .45) + (kk > .86) - (kk < .12)), zone=zone, name="", mosque=False, cls="house", seed=rng.randrange(1 << 16)))
+        v += dep + (0.02 if k % 2 == 0 else 6.2); k += 1
+print("street infill", len(bld) - n1)
 # vacant plots: bare earth instead of paving
-lots = land.intersection(AREA).difference(unary_union([road_poly.buffer(5), green, ped.buffer(4), MEDINA.buffer(10)] + [b["p"].buffer(4) for b in bld] + [m["poly"].buffer(22) for m in marks])).buffer(-5).buffer(4.8)
+lots = land.intersection(AREA).difference(unary_union([road_poly.buffer(5), green, STADE_LOT.buffer(3), ped.buffer(4), MEDINA.buffer(10)] + [b["p"].buffer(4) for b in bld] + [m["poly"].buffer(22) for m in marks])).buffer(-5).buffer(4.8)
 lots = unary_union([p.simplify(.5) for p in polys(lots) if p.area > 160]); print("lots ha", round(lots.area / 1e4))
 
 # ------------------------------------------------------------------ props & rails
 btree = STRtree([b["p"] for b in bld]); inb = lambda pt, d=0.6: any(bld[k]["p"].distance(pt) < d for k in btree.query(pt.buffer(d)))
 shapely.prepare(road_poly)
-okp = lambda pt: land.contains(pt) and not road_poly.contains(pt) and not inb(pt) and not mark_u.contains(pt)
+okp = lambda pt: land.contains(pt) and not road_poly.contains(pt) and not inb(pt) and not mark_u.contains(pt) and not STADE_LOT.contains(pt)
 trees = []
 for r in rd("l"):
     g = geom(r)
@@ -256,10 +287,10 @@ for p in polys(green):
         if p.contains(q): trees.append(q)
 olive = []
 for gx in np.arange(ax0 - 240, ax1 + 240, 13):
-    for gz in list(np.arange(COAST + 90, az0 - 25, 13)) + list(np.arange(az1 + 20, az1 + 150, 13)):
-        if math.sin(gx / 190) * math.cos(gz / 120) > .15 and rng.random() < .85:
+    for gz in np.arange(COAST + 90, az1 + 150, 13):
+        if AREA.distance(Point(gx, gz)) > 20 and math.sin(gx / 190) * math.cos(gz / 120) > .15 and rng.random() < .85:
             q = Point(gx + rng.uniform(-2, 2), gz + rng.uniform(-2, 2))
-            if land.contains(q) and road_poly.distance(q) > 7: olive.append((q.x, q.y, 2, rng.uniform(.8, 1.3)))
+            if (gz < 1000 or rng.random() < .5) and land.contains(q) and road_poly.distance(q) > 7: olive.append((q.x, q.y, 2, rng.uniform(.8, 1.3)))
 for p in polys(lots):
     minx, miny, maxx, maxy = p.bounds
     for _ in range(int(min(60, p.area / 420))):
@@ -286,7 +317,7 @@ tram = []
 stops = [(geom(r).centroid.x, geom(r).centroid.y) for r in rd("i") if r["class"] == "bus_stop" and okp(geom(r).centroid)]
 print("trees", len(tt), "lamps", len(lamps), "parked", len(cc), "signals", len(sig), "tram", [round(t.length) for t in tram], "stops", len(stops))
 
-pickle.dump(dict(area=AREA.bounds, land=land, road=road_poly, green=green, pitch=pitch, basins=basins, bld=bld, marks=marks, edges=allroads, trees=tt, lamps=lamps, tram=tram, stops=stops, places=places, sand=sand, fields=fields, lots=lots, full=FULL.bounds, walls=WALLS, medina=MEDINA, signals=sig,
+pickle.dump(dict(area=AREA.bounds, land=land, road=road_poly, green=green, pitch=pitch, stade=STADE, basins=basins, bld=bld, marks=marks, edges=allroads, trees=tt, lamps=lamps, tram=tram, stops=stops, places=places, sand=sand, fields=fields, lots=lots, full=FULL.bounds, walls=WALLS, medina=MEDINA, signals=sig,
   cross=[(geom(r).x, geom(r).y) for r in rd("i") if r["class"] == "crossing" and geom(r).geom_type == "Point" and AREA.contains(geom(r))],
   ped=[(g, w) for g, w, c in road_lines if c == "pedestrian" and not g.is_empty]), open(f"{WORK}/layout.pkl", "wb"))
 
@@ -307,7 +338,7 @@ city = dict(bounds=[R1(v) for v in FULL.bounds], classes=CL, speed=[SPEED[c] for
   trees=[[R1(t[0]), R1(t[1]), t[2], round(t[3], 2)] for t in tt], lamps=[[R1(x), R1(z), round(h, 2)] for x, z, h in lamps], stops=[[R1(x), R1(z)] for x, z in stops],
   attribution="© OpenStreetMap contributors, Overture Maps Foundation (ODbL)")
 json.dump(city, open(f"{OUT}/city.json", "w"), separators=(",", ":"), ensure_ascii=False)
-# 0 water 1 road 2 pavement 3 green/field 4 sand
+# 0 water 1 road 2 pavement 3 field/bare ground 4 sand 5 lawn
 from PIL import Image, ImageDraw
 x0, z0, x1, z1 = [int(math.floor(v)) for v in FULL.bounds]; w, h = x1 - x0, z1 - z0
 img = Image.new("L", (w, h), 0); d = ImageDraw.Draw(img)
@@ -316,9 +347,9 @@ def fill(g, v, hole):
         d.polygon([(x - x0, z - z0) for x, z, *_ in p.exterior.coords], fill=v)
     for p in polys(g):
         for r in p.interiors: d.polygon([(x - x0, z - z0) for x, z, *_ in r.coords], fill=hole)
-fill(land, 2, 0); fill(fields, 3, 2); fill(sand, 4, 2); fill(lots, 3, 2); fill(green, 3, 2)
+fill(land, 2, 0); fill(fields, 3, 2); fill(sand, 4, 2); fill(lots, 3, 2); fill(green, 5, 2); fill(STADE_LOT, 2, 2); fill(STADE_PITCH, 5, 2)
 rm = Image.new("L", (w, h), 0); dm = d; d = ImageDraw.Draw(rm); fill(road_poly, 1, 0); d = dm
 a = np.array(img); a[np.array(rm) == 1] = 1
 hdr = np.array([x0, z0, w, h], dtype="<i4").tobytes()
 open(f"{OUT}/surface.bin", "wb").write(gzip.compress(hdr + a.tobytes(), 9))
-Image.fromarray((a * 60).astype("uint8")).resize((w // 3, h // 3)).save(f"{WORK}/surface.png")
+Image.fromarray((a * 50).astype("uint8")).resize((w // 3, h // 3)).save(f"{WORK}/surface.png")

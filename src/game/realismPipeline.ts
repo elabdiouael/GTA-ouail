@@ -304,9 +304,9 @@ export function syncRealismGraphicsState(
   if (bloomPass) {
     bloomPass.enabled = graphics.bloom;
     // Cinema bloom: only bright emissive LEDs, neons & sun highlights glow
-    bloomPass.strength = 0.2;
-    bloomPass.radius = 0.32;
-    bloomPass.threshold = 0.94;
+    bloomPass.strength = 0.22;
+    bloomPass.radius = 0.45;
+    bloomPass.threshold = 1.9;
   }
 
   if (bokehPass) {

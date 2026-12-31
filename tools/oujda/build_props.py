@@ -4,14 +4,25 @@ import numpy as np, bpy
 from PIL import Image, ImageDraw
 WORK = sys.argv[1]; rng = random.Random(7); lin = lambda c: tuple(((v + .055) / 1.055) ** 2.4 for v in c)
 # leaf sheet: left = broadleaf cluster, right = palm frond
-S = 512; im = Image.new("RGBA", (S * 2, S), (70, 92, 44, 0)); d = ImageDraw.Draw(im)
-for _ in range(520):
-    r = 225 * math.sqrt(rng.random()); a = rng.random() * 6.28; x, y = 256 + r * math.cos(a), 256 + r * math.sin(a); t = rng.random() * 6.28; l = rng.uniform(16, 30); w = l * .42; v = rng.uniform(.55, 1.25)
-    d.polygon([(x + math.cos(t) * l, y + math.sin(t) * l), (x + math.cos(t + 1.57) * w, y + math.sin(t + 1.57) * w), (x - math.cos(t) * l, y - math.sin(t) * l), (x - math.cos(t + 1.57) * w, y - math.sin(t + 1.57) * w)], fill=(int(104 * v), int(138 * v), int(62 * v), 255))
-d.line([(S + 256, 0), (S + 256, S)], fill=(128, 128, 70, 255), width=9)
-for k in range(54):
-    y = 8 + k * 9.3; L = 215 * math.sin(math.pi * (k + 6) / 66) ** .6
-    for s in (1, -1): v = rng.uniform(.7, 1.15); d.polygon([(S + 256, y), (S + 256 + s * L, y + 52), (S + 256 + s * L * .9, y + 57), (S + 256, y + 9)], fill=(int(112 * v), int(144 * v), int(68 * v), 255))
+S = 2048; im = Image.new("RGBA", (S * 2, S), (58, 80, 34, 0)); d = ImageDraw.Draw(im)
+def blade(x, y, t, l, w, col, rib=True):                       # pointed leaf with a lit and a shaded half
+    c, s_ = math.cos(t), math.sin(t); P = lambda u, v: (x + c * u - s_ * v, y + s_ * u + c * v); prof = [(k / 8, math.sin(math.pi * (k / 8) ** .8) * w) for k in range(9)]
+    for sg, sh in ((1, 1.12), (-1, .84)): d.polygon([P(u * l, sg * q) for u, q in prof] + [P(l, 0), P(0, 0)], fill=tuple(int(min(255, v * sh)) for v in col) + (255,))
+    if rib: d.line([P(0, 0), P(l * .95, 0)], fill=tuple(int(min(255, v * 1.35)) for v in col) + (255,), width=3)
+def twig(x, y, t, l, depth):
+    n = int(l / 46); px_, py_ = x, y
+    for k in range(n):
+        t += rng.uniform(-.16, .16); nx, ny = px_ + math.cos(t) * 46, py_ + math.sin(t) * 46; d.line([(px_, py_), (nx, ny)], fill=(84, 68, 46, 255), width=max(4, 13 - depth * 4 - k // 3)); px_, py_ = nx, ny
+        if depth < 2 and k > 1 and k % 3 == 0: twig(px_, py_, t + rng.choice((-1, 1)) * rng.uniform(.5, 1.0), l * .55, depth + 1)
+        for sg in (1, -1):
+            v = rng.uniform(.62, 1.22); h = rng.uniform(-10, 14)
+            if k > 1 and rng.random() < .9: blade(px_, py_, t + sg * rng.uniform(.5, 1.15), rng.uniform(88, 138), rng.uniform(19, 28), ((84 + h) * v, (116 + h * .5) * v, 44 * v))
+for k in range(15): a = k / 15 * 6.283 + rng.uniform(-.15, .15); twig(1024 + 60 * math.cos(a), 1024 + 60 * math.sin(a), a, rng.uniform(640, 860), 0)
+d.line([(S + 1024, 0), (S + 1024, S)], fill=(128, 124, 74, 255), width=30)
+for k in range(74):
+    y = 26 + k * 26.5; L = 880 * math.sin(math.pi * (k + 6) / 86) ** .6
+    for sg in (1, -1): v = rng.uniform(.62, 1.18); blade(S + 1024, y, math.pi / 2 - sg * rng.uniform(1.18, 1.32), L, 15, (98 * v, 124 * v, 54 * v))
+im = im.resize((2048, 1024), Image.LANCZOS)
 im.save(f"{WORK}/leaf.png")
 bpy.ops.wm.read_factory_settings(use_empty=True)
 solid = bpy.data.materials.new("solid"); leaf = bpy.data.materials.new("leaf"); leaf.use_nodes = True; nt = leaf.node_tree; tx = nt.nodes.new("ShaderNodeTexImage"); tx.image = bpy.data.images.load(f"{WORK}/leaf.png"); bs = nt.nodes["Principled BSDF"]
@@ -45,15 +56,15 @@ for k in range(24):
     for i in range(5): p = p + (dr * math.cos(e) + np.array([0, math.sin(e), 0])) * L / 5; pts.append(p); e -= .34
     for i in range(5):
         for s_ in (1, -1):
-            w0, w1 = .8 * math.sin(math.pi * (i + .5) / 6), .8 * math.sin(math.pi * (i + 1.5) / 6); dn = np.array([0, -.35, 0]); u0, u1 = i / 5, (i + 1) / 5
+            w0, w1 = .62 * math.sin(math.pi * (i + .5) / 6), .62 * math.sin(math.pi * (i + 1.5) / 6); dn = np.array([0, -.35, 0]); u0, u1 = i / 5, (i + 1) / 5
             m.q([tuple(q) for q in (pts[i], pts[i + 1], pts[i + 1] + (sd * s_ + dn) * w1, pts[i] + (sd * s_ + dn) * w0)], (1.0, 1.0, .92) if k < 15 else (.80, .70, .45), [(.75, 1 - u0), (.75, 1 - u1), (.75 + s_ * .245, 1 - u1), (.75 + s_ * .245, 1 - u0)], 1, [(0, .95, .3)] * 4)
 m.build()
-m = M("ficus"); m.tube([(0, 0, 0), (.03, 1.2, 0), (0, 2.5, .05)], [.2, .15, .13], BARK, 7)
-for a in (0, 2.1, 4.2): m.tube([(0, 2.2, 0), (math.cos(a) * .9, 3.5, math.sin(a) * .9)], [.1, .05], BARK, 5, 0, False)
-m.cards((0, 4.0, 0), 2.0, 1.55, 62, 1.7, (1, 1, .95)); m.build()
-m = M("olive"); m.tube([(0, 0, 0), (.15, .8, .05), (-.05, 1.7, 0)], [.3, .2, .16], (.40, .36, .32), 7)
-for a in (.4, 2.5, 4.6): m.tube([(0, 1.5, 0), (math.cos(a) * 1.0, 2.5, math.sin(a) * 1.0)], [.12, .04], (.40, .36, .32), 5, 0, False)
-m.cards((0, 2.9, 0), 1.9, 1.15, 46, 1.6, (1.0, 1.0, 1.0)); m.v = m.v; m.c = [(c[0] * 1.15, c[1] * 1.1, c[2] * 1.5) if q else c for c, q in zip(m.c, [m.m[i] for i, f in enumerate(m.f) for _ in f])]; m.build()
+def crown(m, c, rx, ry, clumps, per, size, tint):             # many small clumps, so the outline is broken like a real tree
+    for k in range(clumps):
+        t = k * 2.4 + rng.uniform(-.3, .3); u = 1 - 1.55 * (k + .5) / clumps; q = math.sqrt(max(0, 1 - u * u)); r = rng.uniform(.58, .82); p = (c[0] + rx * r * q * math.cos(t), c[1] + ry * r * u, c[2] + rx * r * q * math.sin(t)); w = rng.uniform(.82, 1.12)
+        m.tube([(0, c[1] - ry * 1.0, 0), (p[0] * .5, (c[1] - ry * 1.0 + p[1]) / 2 + .1, p[2] * .5), p], [.075, .04, .015], BARK, 4, 0, False); m.cards(p, rx * .44, ry * .46, per, size, tuple(v * w * (.86 + .14 * u) for v in tint))
+m = M("ficus"); m.tube([(0, 0, 0), (.02, .25, 0), (.03, 1.2, 0), (0, 2.6, .05)], [.27, .2, .16, .13], BARK, 9); crown(m, (0, 4.0, 0), 2.15, 1.6, 17, 9, 1.35, (1, 1, .95)); m.build()
+m = M("olive"); m.tube([(0, 0, 0), (.04, .22, 0), (.15, .8, .05), (-.05, 1.75, 0)], [.42, .31, .22, .16], (.40, .36, .32), 9); crown(m, (0, 2.9, 0), 2.0, 1.2, 14, 8, 1.15, (.98, .98, 1.25)); m.build()
 G = (.16, .19, .20)
 m = M("lamp"); m.tube([(0, 0, 0), (0, .9, 0)], [.13, .1], G, 8); m.tube([(0, .9, 0), (0, 7.0, 0), (.25, 7.5, 0), (1.6, 7.75, 0)], [.07, .055, .05, .04], G, 7); m.box(1.75, 7.68, 0, .75, .12, .28, (.2, .22, .23)); m.box(1.78, 7.65, 0, .6, .03, .2, (1, .9, .7), 2); m.build()
 m = M("signal"); m.tube([(0, 0, 0), (0, 3.4, 0)], [.07, .06], (.24, .26, .26), 7); m.box(0, 2.35, .14, .34, 1.02, .22, (.07, .08, .08)); m.box(0, 2.3, .02, .5, 1.12, .03, (.85, .85, .82)); [m.box(0, 2.62 + k * .3 - .1 + .02, .27, .02, .02, .02, (.1, .1, .1)) for k in range(3)]; m.build()

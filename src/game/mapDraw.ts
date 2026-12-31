@@ -3,7 +3,7 @@ import { SOLARIS_EW, SOLARIS_NS } from './cityLife';
 import { BRIDGE, OujdaWorld, oujda } from './oujda/oujdaWorld';
 
 export interface MapView { cx: number; cz: number; scale: number; w: number; h: number }
-export const MAP_BOUNDS = { x0: -1600, z0: -560, x1: 1600, z1: 3520 };
+export const MAP_BOUNDS = { x0: -2160, z0: -560, x1: 1600, z1: 5240 };
 const SEA = '#0e283b', LAND = '#252e3a', BLOCK = '#39434f', ROAD = '#68778c', BIG = '#93a1b4', PARK = '#2e4a37';
 
 const seen = (v: MapView, x0: number, z0: number, x1: number, z1: number) =>
@@ -22,9 +22,9 @@ function paint(c: CanvasRenderingContext2D, city: OujdaWorld | null, v: MapView)
   }
   if (!city) return;
   const b = city.bounds;
-  c.fillStyle = LAND; c.beginPath(); c.moveTo(b.x0, 3520); c.lineTo(b.x0, 640);
+  c.fillStyle = LAND; c.beginPath(); c.moveTo(b.x0, b.z1); c.lineTo(b.x0, 640);
   for (let x = b.x0; x <= b.x1; x += 40) c.lineTo(x, 640 + 16 * Math.sin(x / 130) + 9 * Math.sin(x / 47 + 1) + Math.max(0, Math.abs(x) - 900) * 0.12);
-  c.lineTo(b.x1, 3520); c.closePath(); c.fill();
+  c.lineTo(b.x1, b.z1); c.closePath(); c.fill();
   c.fillStyle = PARK; for (const [x, z] of city.file.trees) if (seen(v, x - 6, z - 6, x + 6, z + 6)) c.fillRect(x - 5, z - 5, 10, 10);
   c.fillStyle = BLOCK; c.beginPath();
   for (const p of city.solids.polys) {
@@ -45,7 +45,7 @@ function paint(c: CanvasRenderingContext2D, city: OujdaWorld | null, v: MapView)
 }
 
 let base: { img: HTMLCanvasElement; city: OujdaWorld | null } | null = null;
-const BASE_SCALE = 0.6;
+const BASE_SCALE = 0.5;
 /** Whole map rendered once; the radar only has to move and turn it. */
 export function baseMap(): { img: HTMLCanvasElement; scale: number } {
   if (!base || base.city !== oujda) {

@@ -85,3 +85,16 @@ test('Oujda missions start and end near real streets, and places name the distri
   for (const m of list) for (const c of m.checkpoints) if (c.z > 600) assert.ok(g.nearest(c.x, c.z, 80), `${m.id} ${c.x},${c.z}`);
   assert.match(getDistrictAt(OUJDA_SPAWN.x, OUJDA_SPAWN.z).name, /16 Août/);
 });
+
+test("the Stade d'Honneur has a lawn pitch and terraces that can be climbed row by row", () => {
+  const stand = world.file.stands![1], [cx, cz] = stand.c, mid = Math.floor(stand.line.length / 4) * 2;
+  assert.ok(world.isLawn(cx, cz) && groundHeightAt(cx, cz) < 0.2);
+  const x = stand.line[mid], z = stand.line[mid + 1], d = Math.hypot(x - cx, z - cz), ux = (x - cx) / d, uz = (z - cz) / d;
+  let last = 0, top = 0;
+  for (let s = 0.5; s < stand.depth * 0.9; s += 0.4) {
+    const h = world.heightAt(x + ux * s, z + uz * s);
+    assert.ok(h >= last - 1e-6 && h - (last || stand.base) < stand.rise * 1.6, `step at ${s}: ${last} -> ${h}`);
+    last = h; top = Math.max(top, h);
+  }
+  assert.ok(top > stand.rise * stand.rows * 0.7);
+});

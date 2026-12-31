@@ -6,7 +6,7 @@ import type { VehicleBrand } from './types';
 import { VEHICLE_SPECS, loadParkedModels } from './vehicleModels';
 
 export interface ParkedCar { x: number; y: number; z: number; yaw: number; brand: VehicleBrand; color: number; item: Float32Array; kind: number; taken: boolean }
-const MIX: [string, VehicleBrand, number][] = [['hatch', 'hatch', 26], ['sedan', 'sedan', 24], ['petit_taxi', 'petit_taxi', 9], ['grand_taxi', 'grand_taxi', 9], ['suv', 'g63', 10], ['pickup', 'pickup', 6], ['van', 'van', 7], ['scooter', 'scooter', 6], ['triporteur', 'triporteur', 3]];
+const MIX: [string, VehicleBrand, number][] = [['hatch', 'hatch', 26], ['sedan', 'sedan', 18], ['s600', 's600', 11], ['phantom', 'phantom', 2], ['petit_taxi', 'petit_taxi', 9], ['grand_taxi', 'grand_taxi', 9], ['suv', 'g63', 10], ['pickup', 'pickup', 6], ['van', 'van', 7], ['scooter', 'scooter', 6], ['triporteur', 'triporteur', 3]];
 const CELL = 32, key = (x: number, z: number) => (Math.floor(x / CELL) + 512) * 2048 + Math.floor(z / CELL) + 512;
 
 export class ParkedCars {

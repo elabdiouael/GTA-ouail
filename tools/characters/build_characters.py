@@ -1,13 +1,13 @@
 """Builds the game's people from the MakeHuman base mesh, morph targets and system clothes (Blender decimates and skins stay intact).
 
-usage: python build_characters.py <makehuman data dir> <dir with source mocap: soldier.glb michelle.glb> <out dir> [only,names]
-Output: <name>.glb (one 1024 atlas, one skinned mesh, 22 Mixamo-named bones) + clips.bin (retargeted mocap)
+usage: python build_characters.py <makehuman data dir> <dir with source mocap: soldier.glb michelle.glb> <2k textures dir (ara3d-data assets/textures)> <out dir> [only,names]
+Output: <name>.glb (one colour atlas + one normal atlas, one skinned mesh, 22 Mixamo-named bones) + clips.bin (retargeted mocap)
 """
 import sys, json, struct, math, io, os, random
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 import bpy
-MH, MOCAP, OUT = sys.argv[1:4]; ONLY = set(sys.argv[4].split(",")) if len(sys.argv) > 4 else None
+MH, MOCAP, TEX2K, OUT = sys.argv[1:5]; ONLY = set(sys.argv[5].split(",")) if len(sys.argv) > 5 else None
 P = MH + "/public/data/"
 # ------------------------------------------------------------------ glTF reading
 CT = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}; NC = dict(SCALAR=1, VEC2=2, VEC3=3, VEC4=4, MAT4=16)
@@ -104,8 +104,28 @@ def curl(V, amt=.42):
                 sel = w > .02; V[sel] = V[sel] * (1 - w[sel, None]) + ((V[sel] - o) @ M.T + o) * w[sel, None]
     return V
 hexc = lambda h: np.array([int(h[i:i + 2], 16) for i in (0, 2, 4)]) / 255.0
-AT = 1024; rects = dict(head=(0, 0, 512, 512), cloth=(512, 0, 512, 512), hair=(0, 512, 512, 512), limb=(512, 512, 256, 256), shoes=(768, 512, 256, 256), eye=(512, 768, 128, 128), brow=(640, 768, 128, 128), plain=(768, 768, 256, 256))
-def load(p, sz): return np.asarray(Image.open(p).convert("RGBA").resize((sz, sz), Image.LANCZOS)).astype(float) / 255
+CS = 1024; AT = 1024; rects = dict(head=(0, 0, 512, 512), cloth=(512, 0, 512, 512), hair=(0, 512, 512, 512), limb=(512, 512, 256, 256), shoes=(768, 512, 256, 256), eye=(512, 768, 128, 128), brow=(640, 768, 128, 128), plain=(768, 768, 256, 256))
+def hires(p):
+    """the same MakeHuman asset at 2048 px, when the high resolution set has it"""
+    kind = p.split("/proxies/")[-1].split("/") if "/proxies/" in p else None
+    if not kind: return p
+    n = kind[1].lower(); q = {"clothes": [f"outfit_{n}.jpg", f"outfit_{n}.png"], "hair": [f"hair_{n}.png"], "eyebrows": [f"eyebrows_{n}.png"], "eyes": ["eyes_brown.png"]}.get(kind[0], [])
+    return next((f"{TEX2K}/{f}" for f in q if os.path.exists(f"{TEX2K}/{f}")), p)
+def load(p, sz): return np.asarray(Image.open(p if p.endswith(("_ao.png", "_normal.png")) else hires(p)).convert("RGBA").resize((sz, sz), Image.LANCZOS)).astype(float) / 255
+def blur(a, r):                                               # three box passes = gaussian
+    a = np.asarray(a, "f8"); k = max(1, int(round(r)))
+    for _ in range(3):
+        for ax in (0, 1): c = np.cumsum(np.pad(a, [(k + 1, k) if q == ax else (0, 0) for q in (0, 1)], mode="edge"), axis=ax); n = a.shape[ax]; a = (np.take(c, range(2 * k + 1, 2 * k + 1 + n), ax) - np.take(c, range(n), ax)) / (2 * k + 1)
+    return a
+def h2n(h):                                                   # height (pixels) -> tangent normal, +y up
+    n = np.dstack([-np.gradient(h, axis=1), np.gradient(h, axis=0), np.ones_like(h)]); return n / np.linalg.norm(n, axis=2, keepdims=True)
+def bend(a, b): c = np.dstack([a[..., :2] + b[..., :2], a[..., 2:] * b[..., 2:]]); return c / np.linalg.norm(c, axis=2, keepdims=True)
+def drape(sz, seed, amp=1.0):
+    """soft diagonal folds for cloth that ships without a normal map"""
+    g = np.random.default_rng(seed); out = np.zeros((sz, sz), "f4")
+    for nx, ny, a in ((5, 3, 26), (11, 6, 9), (24, 12, 3)):
+        q = np.asarray(Image.fromarray(g.random((ny + 3, nx + 3)).astype("f4"), "F").resize((sz, sz), Image.BICUBIC)); out += a * (1 - np.abs(q * 2 - 1)) ** 2
+    y, x = np.mgrid[0:sz, 0:sz]; return h2n(out * amp * sz / 1024) if amp else np.dstack([out * 0, out * 0, out * 0 + 1])
 def uvquads(tris_uv, vals, size):                              # rasterise per-vertex scalar into uv space
     im = Image.new("F", (size, size), 0); d = ImageDraw.Draw(im)
     for t, v in zip(tris_uv, vals): d.polygon([(x * size, (1 - y) * size) for x, y in t], fill=float(v))
@@ -125,7 +145,11 @@ def build(name, sex="male", age="young", weight="averageweight", muscle="average
     S = {"Left": "L", "Right": "R"}; jp = dict(Hips=J("root") * .5 + J("spine05") * .5, Spine=J("spine04"), Spine1=J("spine03"), Spine2=J("spine02"), Neck=J("neck01"), Head=J("head"))
     for s, x in S.items(): jp.update({s + "Shoulder": J(f"clavicle.{x}"), s + "Arm": J(f"upperarm01.{x}"), s + "ForeArm": J(f"lowerarm01.{x}"), s + "Hand": J(f"wrist.{x}"), s + "UpLeg": J(f"upperleg01.{x}"), s + "Leg": J(f"lowerleg01.{x}"), s + "Foot": J(f"foot.{x}"), s + "ToeBase": J(f"toe2-1.{x}")})
     parts = []; hide = np.zeros(len(V), bool); atlas = np.zeros((AT, AT, 4)); atlas[..., :3] = .5; atlas[..., 3] = 1
-    def put(r, img): x, y, w, h = rects[r]; atlas[y:y + h, x:x + w] = np.asarray(Image.fromarray((np.clip(img, 0, 1) * 255).astype("uint8")).resize((w, h), Image.LANCZOS)).astype(float) / 255
+    K = 2048 if name == "hero" else 1536; NK = 1024; atlas = np.zeros((K, K, 4)); atlas[..., :3] = .5; atlas[..., 3] = 1; nat = np.zeros((NK, NK, 3)); nat[..., 2] = 1
+    def put(r, img, nm=None):
+        x, y, w, h = [v * K // AT for v in rects[r]]; atlas[y:y + h, x:x + w] = np.asarray(Image.fromarray((np.clip(img, 0, 1) * 255).astype("uint8")).resize((w, h), Image.LANCZOS)).astype(float) / 255
+        x, y, w, h = [v * NK // AT for v in rects[r]]
+        if nm is not None: nat[y:y + h, x:x + w] = np.asarray(Image.fromarray(((nm * .5 + .5) * 255).clip(0, 255).astype("uint8")).resize((w, h), Image.LANCZOS)).astype(float) / 127.5 - 1
     def remap(r, uv, box=(0, 0, 1, 1)):                        # uv (v up) inside box -> atlas (v up)
         x, y, w, h = rects[r]; u = np.clip((uv[:, 0] - box[0]) / (box[2] - box[0]), .003, .997); v = np.clip((uv[:, 1] - box[1]) / (box[3] - box[1]), .003, .997); return np.column_stack([(x + u * w) / AT, 1 - (y + (1 - v) * h) / AT])
     def add(Vp, f, fu, uv, W, target_tris, tcol=(0, 0), sm=True): parts.append((Vp, f, uv[fu] if fu is not None else uv, W, target_tris, tcol))
@@ -135,29 +159,33 @@ def build(name, sex="male", age="young", weight="averageweight", muscle="average
     N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
     # ---- clothes
     def clothes(kind, n, rect, tt, img=None, tc=(0, 0), hidebody=True):
-        p = proxy(kind, n); im = img if img is not None else load(p["tex"], 512)
+        p = proxy(kind, n); im = img if img is not None else load(p["tex"], CS)
         if hidebody: hide[:len(p["dele"])] |= p["dele"]
-        if p["ao"] and os.path.exists(p["ao"]) and kind == "clothes": im = im.copy(); im[..., :3] *= (.35 + .65 * load(p["ao"], 512)[..., :1])
-        Vf = fit(p, V); keep = (Vf[p["f"]][:, :, 1].mean(1) < foot + (.98 if kind == "clothes" and n.startswith("shoes") and suit not in ("female_elegantsuit01", "female_casualsuit02") else 99)); add(Vf, p["f"][keep], p["u"][keep], remap(rect, p["uv"]), p["W"], tt, tc); put(rect, im); return p
+        if p["ao"] and os.path.exists(p["ao"]) and kind == "clothes": im = im.copy(); im[..., :3] *= (.35 + .65 * load(p["ao"], CS)[..., :1])
+        Vf = fit(p, V); keep = (Vf[p["f"]][:, :, 1].mean(1) < foot + (.98 if kind == "clothes" and n.startswith("shoes") and suit not in ("female_elegantsuit01", "female_casualsuit02") else 99)); nf = f"{TEX2K}/outfit_{n.lower()}_normal.jpg"; nm = h2n(blur(im[..., :3].mean(-1), 1) * 5)
+        if os.path.exists(nf):
+            q = load(nf, CS)[..., :3] * 2 - 1; q[..., :2] *= 1.35; flat_ = blur((np.abs(q[..., :2]).max(-1) < .02).astype("f4"), 14) > .93; q = np.where(flat_[..., None], drape(CS, seed, .55), q); nm = bend(nm, q / np.linalg.norm(q, axis=2, keepdims=True))
+        elif rect == "cloth": nm = bend(nm, drape(CS, seed, .6))
+        add(Vf, p["f"][keep], p["u"][keep], remap(rect, p["uv"]), p["W"], tt, tc); put(rect, im, nm); return p
     if suit:
-        p = proxy("clothes", suit); im = load(p["tex"], 512); yy, xx = np.mgrid[0:512, 0:512] / 512.0; g = np.random.default_rng(seed); weave = 1 + g.normal(0, .035, (512, 512, 1))
-        jean = np.zeros((512, 512), bool)
-        if suit in ("male_casualsuit02", "male_casualsuit04", "male_casualsuit06"): jean = (yy > .415) & (xx < .74)
+        p = proxy("clothes", suit); im = load(p["tex"], CS); yy, xx = np.mgrid[0:CS, 0:CS] / float(CS); g = np.random.default_rng(seed); weave = 1 + g.normal(0, .035, (CS, CS, 1))
+        jean = np.zeros((CS, CS), bool)
+        if suit in ("male_casualsuit02", "male_casualsuit04", "male_casualsuit06"): jean = (yy > .405) & (xx < .80)
         elif suit in ("female_casualsuit01", "female_casualsuit02", "female_sportsuit01"): jean = (yy > .43) & (xx < .75)
         elif suit == "male_casualsuit03": jean = (yy < .58) & (xx > .09) & (xx < .80)
         elif suit == "male_casualsuit01": jean = (xx > .33) & (xx < .74)
         lum = im[..., :3].mean(-1, keepdims=True)
         if top and jean.any():
-            t = np.ones((512, 512, 3)) * hexc(top)
+            t = np.ones((CS, CS, 3)) * hexc(top)
             if pattern == "stripes": t = np.where(((yy * 26).astype(int) % 2 == 0)[..., None], hexc(top), hexc("f2f2ee"))
             if pattern == "vstripes": t = np.where(((xx * 30).astype(int) % 2 == 0)[..., None], hexc(top), hexc("f4f4f0"))
             if pattern == "band": t = np.where((np.abs(yy - .19) < .035)[..., None], hexc("f4f4f0"), hexc(top))
-            if pattern == "check": t = np.ones((512, 512, 3)) * hexc(top) * (1 - .28 * ((xx * 34).astype(int) % 2)[..., None]) * (1 - .28 * ((yy * 34).astype(int) % 2)[..., None])
-            tex = np.where(jean[..., None], im[..., :3], np.clip(t * weave, 0, 1) if suit not in ("male_casualsuit01", "male_casualsuit03") else np.clip(t * (lum / max(.05, np.median(lum[~jean]))) ** .5, 0, 1)); im = np.dstack([tex, np.ones((512, 512))])
-        elif top: im = np.dstack([np.clip(hexc(top) * (lum / max(.03, np.median(lum[lum > .08])) ) ** .6, 0, 1), np.ones((512, 512))])
+            if pattern == "check": t = np.ones((CS, CS, 3)) * hexc(top) * (1 - .28 * ((xx * 34).astype(int) % 2)[..., None]) * (1 - .28 * ((yy * 34).astype(int) % 2)[..., None])
+            tex = np.where(jean[..., None], im[..., :3], np.clip(t * weave, 0, 1) if suit not in ("male_casualsuit01", "male_casualsuit03") else np.clip(t * (lum / max(.05, np.median(lum[~jean]))) ** .5, 0, 1)); im = np.dstack([tex, np.ones((CS, CS))])
+        elif top: im = np.dstack([np.clip(hexc(top) * (lum / max(.03, np.median(lum[lum > .08])) ) ** .6, 0, 1), np.ones((CS, CS))])
         if bottom and jean.any(): im[jean, :3] = np.clip(hexc(bottom) * (lum[jean] / np.median(lum[jean])) ** .8, 0, 1)
-        im[..., 3] = 1; clothes("clothes", suit, "cloth", 3300, im, tint)
-    if shoes: clothes("clothes", shoes, "shoes", 620)
+        im[..., 3] = 1; clothes("clothes", suit, "cloth", 7000 if name == "hero" else 5200, im, tint)
+    if shoes: clothes("clothes", shoes, "shoes", 1000)
     # ---- shells grown from the body surface: scarf, vest, cap, gloves...
     U = lambda y: (y - foot)                                    # height in dm
     HY, NY = jp["Head"][1], jp["Neck"][1]; dom = W0.argmax(1); top_y = V[:13380, 1].max(); nose = V[:13380][:, 2][(V[:13380, 1] > HY) & (np.abs(V[:13380, 0]) < .3)].max(); eyeY = J("eye.L")[1]
@@ -208,10 +236,10 @@ def build(name, sex="male", age="young", weight="averageweight", muscle="average
                 for k in range(15):
                     t = 2 * math.pi * k / 14; Q.append(p + rad[i] * (u * math.cos(t) + v * math.sin(t))); z = np.zeros(22); m = [("Spine2", .5, "Arm", .5), ("Shoulder", .25, "Arm", .75), ("Arm", 1, "Arm", 0), ("Arm", .5, "ForeArm", .5), ("ForeArm", 1, "Arm", 0), ("ForeArm", 1, "Arm", 0)][i]; z[BI[m[0] if m[0] == "Spine2" else s + m[0]]] += m[1]; z[BI[s + m[2]]] += m[3]; w.append(z); uv.append((k / 14, .36 - .34 * i / 5))
             f = [(i * 15 + k, (i + 1) * 15 + k, (i + 1) * 15 + k + 1, i * 15 + k + 1) for i in range(5) for k in range(14)]; f = f if s == "Right" else [q[::-1] for q in f]; add(np.array(Q), np.array(f), np.array(f), remap("cloth", np.array(uv)), np.array(w), 280, tint)
-        yy, xx = np.mgrid[0:512, 0:512] / 512.0; g = np.random.default_rng(seed); t = np.ones((512, 512, 3)) * hexc(top); 
+        yy, xx = np.mgrid[0:CS, 0:CS] / float(CS); g = np.random.default_rng(seed); t = np.ones((CS, CS, 3)) * hexc(top); 
         if pattern == "stripes": t *= (1 - .22 * ((xx * 46).astype(int) % 3 == 0) - .10 * ((xx * 46).astype(int) % 5 == 0))[..., None]
-        t *= 1 + g.normal(0, .04, (512, 512, 1)); mid = np.minimum(xx, 1 - xx); tr = hexc(bottom or "e8d9b0"); front = (yy < .62) & (mid < .011); t[front] = tr; bt = (yy < .30) & (mid < .02) & ((yy * 90).astype(int) % 2 == 0); t[bt] = tr * .9; t[(yy > .60) & (yy < .62)] = tr; t[yy > .975] = tr; t[(yy < .018)] = tr
-        put("cloth", np.dstack([np.clip(t, 0, 1), np.ones((512, 512))])); low = foot + (1.7 if not coat else 2.4); wr = {s: jp[s + "Hand"] for s in S}
+        t *= 1 + g.normal(0, .04, (CS, CS, 1)); mid = np.minimum(xx, 1 - xx); tr = hexc(bottom or "e8d9b0"); front = (yy < .62) & (mid < .011); t[front] = tr; bt = (yy < .30) & (mid < .02) & ((yy * 90).astype(int) % 2 == 0); t[bt] = tr * .9; t[(yy > .60) & (yy < .62)] = tr; t[yy > .975] = tr; t[(yy < .018)] = tr
+        put("cloth", np.dstack([np.clip(t, 0, 1), np.ones((CS, CS))]), bend(drape(CS, seed, .9), h2n(blur(t.mean(-1), 1) * 6))); low = foot + (1.7 if not coat else 2.4); wr = {s: jp[s + "Hand"] for s in S}
         hide |= vh & ~np.isin(dom, [BI["Head"], BI["Neck"], BI["LeftHand"], BI["RightHand"]]) & (V[:, 1] > low); nk = jp["Neck"]
         if not coat: lathe([(np.array([0, NY - .3 + i * .32, jp["Neck"][2] - .75 - .42 * math.sin(i * .9)]), 1.15 - .16 * i, .55 - .05 * i) for i in range(4)][::1], top, "Spine2", tint, 14, 120)   # folded hood
     if "hijab" in extra:
@@ -231,8 +259,8 @@ def build(name, sex="male", age="young", weight="averageweight", muscle="average
         for sg in (1, -1): lathe([(np.array([sg * ex * 1.05, eyeY - .20, ez]), .02, .01), (np.array([sg * ex * 1.05, eyeY - .16, ez]), .27, .10), (np.array([sg * ex * 1.05, eyeY + .10, ez]), .31, .11), (np.array([sg * ex * 1.05, eyeY + .15, ez]), .02, .01)], "08090c", "Head", (0, 0), 10, 60)
         lathe([(np.array([0, eyeY + .06, hc[2] + .36]), .80, .98), (np.array([0, eyeY + .12, hc[2] + .36]), .80, .98)], "0a0a0c", "Head", (0, 0), 22, 60)
     # ---- skin, with painted beard
-    sk = json.load(open(f"{P}skins/{skin_}/{skin_}.json")) if os.path.exists(f"{P}skins/{skin_}/{skin_}.json") else {}; tx = [f for f in os.listdir(f"{P}skins/{skin_}/textures") if "diffuse" in f and "special" not in f]; tx = sorted(tx, key=len)[0]
-    img = np.asarray(Image.open(f"{P}skins/{skin_}/textures/{tx}").convert("RGB").resize((2048, 2048), Image.LANCZOS)).astype(float) / 255; img = np.clip(img * np.array(tone), 0, 1)
+    sk = json.load(open(f"{P}skins/{skin_}/{skin_}.json")) if os.path.exists(f"{P}skins/{skin_}/{skin_}.json") else {}; hs = f"{TEX2K}/skin_{skin_}.jpg"; tx = [f for f in os.listdir(f"{P}skins/{skin_}/textures") if "diffuse" in f and "special" not in f]; tx = sorted(tx, key=len)[0]
+    img = np.asarray(Image.open(hs if os.path.exists(hs) else f"{P}skins/{skin_}/textures/{tx}").convert("RGB").resize((2048, 2048), Image.LANCZOS)).astype(float) / 255; img = np.clip(img * np.array(tone), 0, 1)
     vis = body & ~hide[BF].any(1) & (BF < 13380).all(1); isH = np.isin(dom, [BI["Head"], BI["Neck"]]); fh = vis & (isH[BF].sum(1) >= 2) & (V[BF].mean(1)[:, 1] > NY - .6); fl = vis & ~fh
     if beard > 0:
         my, chin = J("oris05")[1] - .05, J("oris06.L")[1]; front = V[:, 2] - hc[2]; edge = my - .04 + .62 * np.clip((.95 - front) / .75, 0, 1)
@@ -241,15 +269,15 @@ def build(name, sex="male", age="young", weight="averageweight", muscle="average
         lips = (np.abs(V[:, 1] - my) < .10) & (np.abs(V[:, 0]) < .27) & (front > .9); b = np.where(lips, 0, np.maximum(np.maximum(jaw, mus), side * 1.0))
         fz = BF[fh]; m = uvquads(BUV[BU[fh]], b[fz].mean(1), 2048); m = np.asarray(Image.fromarray((m * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(9))) / 255.0; g = np.random.default_rng(seed); nz = np.asarray(Image.fromarray((g.random((1024, 1024)) * 255).astype("uint8")).resize((2048, 2048)).filter(ImageFilter.GaussianBlur(1.1))) / 255.0; a = np.clip(m * beard * (.70 + 1.1 * (nz - .4)), 0, 1)[..., None]; img = img * (1 - a) + hexc(beardc) * a
     def crop(r, sel):
-        u = BUV[BU[sel]].reshape(-1, 2); b = (u[:, 0].min() - .004, u[:, 1].min() - .004, u[:, 0].max() + .004, u[:, 1].max() + .004); x0, y0, x1, y1 = [int(v * 2048) for v in (b[0], 1 - b[3], b[2], 1 - b[1])]; put(r, np.dstack([img, np.ones((2048, 2048))])[max(0, y0):y1, max(0, x0):x1]); return b
-    for r, sel, tt in (("head", fh, 2300), ("limb", fl, 1100)):
+        u = BUV[BU[sel]].reshape(-1, 2); b = (u[:, 0].min() - .004, u[:, 1].min() - .004, u[:, 0].max() + .004, u[:, 1].max() + .004); x0, y0, x1, y1 = [int(v * 2048) for v in (b[0], 1 - b[3], b[2], 1 - b[1])]; sl = np.s_[max(0, y0):y1, max(0, x0):x1]; l_ = img.mean(-1); put(r, np.dstack([img, np.ones((2048, 2048))])[sl], h2n((l_ - blur(l_, 10))[sl] * 11 + np.random.default_rng(seed).normal(0, .10, l_[sl].shape))); return b
+    for r, sel, tt in (("head", fh, 4200), ("limb", fl, 1900)):
         if not sel.any(): continue
         bx = crop(r, sel); us = np.unique(BF[sel]); ri = np.full(len(V), -1); ri[us] = np.arange(len(us)); uvc = BUV[BU[sel]].reshape(-1, 2); add(V[us], ri[BF[sel]], np.arange(sel.sum() * 4).reshape(-1, 4), remap(r, uvc, bx), W0[us], tt)
-    p = proxy("eyes", "Low-Poly"); ei = load(p["tex"], 256); add(fit(p, V), p["f"], p["u"], remap("eye", p["uv"]), p["W"], 190); put("eye", ei)
+    p = proxy("eyes", "Low-Poly"); ei = load(p["tex"], 512); add(fit(p, V), p["f"], p["u"], remap("eye", p["uv"]), p["W"], 190); put("eye", ei)
     hc_ = hexc(hairc)
     p = proxy("eyebrows", "eyebrow00%d" % (1 + seed % 9)); bi = load(p["tex"], 256); bi[..., :3] = hc_ * .7 if "old" not in age else hc_; add(fit(p, V), p["f"], p["u"], remap("brow", p["uv"]), p["W"], 160); put("brow", bi)
     if hair:
-        p = proxy("hair", hair); h = load(p["tex"], 512); l = h[..., :3].mean(-1, keepdims=True); md = np.median(l[h[..., 3] > .5]); h[..., :3] = np.clip(hc_ * (.35 + .65 * l / max(md, .02)), 0, 1); add(fit(p, V), p["f"], p["u"], remap("hair", p["uv"]), p["W"], 2100); put("hair", h)
+        p = proxy("hair", hair); h = load(p["tex"], CS); l = h[..., :3].mean(-1, keepdims=True); md = np.median(l[h[..., 3] > .5]); h[..., :3] = np.clip(hc_ * (.35 + .65 * l / max(md, .02)), 0, 1); add(fit(p, V), p["f"], p["u"], remap("hair", p["uv"]), p["W"], 3000); put("hair", h, h2n(l[..., 0] * 7))
     sheet = np.ones((256, 256, 4)); g = np.random.default_rng(seed)
     for i, (c, nz) in enumerate(plain): x, y = i % 4 * 64, i // 4 * 64; sheet[y:y + 64, x:x + 64, :3] = np.clip(c * (1 + g.normal(0, nz, (64, 64, 1))), 0, 1)
     if plain: put("plain", sheet)
@@ -279,7 +307,7 @@ def build(name, sex="male", age="young", weight="averageweight", muscle="average
     for i in np.where(bad)[0]: Wm[i] = Wm[good[np.argmin(((Pm[good] - Pm[i]) ** 2).sum(1))]]
     top4 = np.argsort(-Wm, 1)[:, :4]; w4 = np.take_along_axis(Wm, top4, 1); w4 /= w4.sum(1, keepdims=True)
     # ---- GLB
-    im = Image.fromarray((np.clip(atlas, 0, 1) * 255).astype("uint8"), "RGBA"); bio = io.BytesIO(); im.save(bio, "WEBP", quality=84, alpha_quality=70, method=5); blob = b""; views, accs = [], []
+    im = Image.fromarray((np.clip(atlas, 0, 1) * 255).astype("uint8"), "RGBA"); bio = io.BytesIO(); im.save(bio, "WEBP", quality=86, alpha_quality=80, method=5); bn_ = io.BytesIO(); Image.fromarray(((nat * .5 + .5) * 255).clip(0, 255).astype("uint8")).save(bn_, "WEBP", quality=82, method=5); blob = b""; views, accs = [], []
     def view(d, tgt=None):
         nonlocal blob
         blob += b"\0" * (-len(blob) % 4); views.append(dict(buffer=0, byteOffset=len(blob), byteLength=len(d), **({"target": tgt} if tgt else {}))); blob += d; return len(views) - 1
@@ -291,12 +319,12 @@ def build(name, sex="male", age="young", weight="averageweight", muscle="average
     for b in BONES:
         ch = [BI[c] for c in BONES if PAR[c] == b]
         if ch: nodes[BI[b]]["children"] = ch
-    nodes.append(dict(name=name, mesh=0, skin=0)); iv = ac(np.array(ib, "<f4"), 5126, "MAT4"); iv_img = view(bio.getvalue())
-    G = dict(asset=dict(version="2.0", generator="tools/characters"), extensionsUsed=["EXT_texture_webp"], scene=0, scenes=[dict(nodes=[0, 22])], nodes=nodes, meshes=[dict(name=name, primitives=[dict(attributes=at, indices=ix, material=0)])], skins=[dict(joints=list(range(22)), inverseBindMatrices=iv, skeleton=0)], materials=[dict(name="person", pbrMetallicRoughness=dict(baseColorTexture=dict(index=0), metallicFactor=0, roughnessFactor=.8), alphaMode="MASK", alphaCutoff=.5, doubleSided=True)], textures=[dict(extensions=dict(EXT_texture_webp=dict(source=0)))], images=[dict(bufferView=iv_img, mimeType="image/webp")], accessors=accs, bufferViews=views, buffers=[dict(byteLength=len(blob) + (-len(blob) % 4))])
+    nodes.append(dict(name=name, mesh=0, skin=0)); iv = ac(np.array(ib, "<f4"), 5126, "MAT4"); iv_img = view(bio.getvalue()); iv_n = view(bn_.getvalue())
+    G = dict(asset=dict(version="2.0", generator="tools/characters"), extensionsUsed=["EXT_texture_webp"], scene=0, scenes=[dict(nodes=[0, 22])], nodes=nodes, meshes=[dict(name=name, primitives=[dict(attributes=at, indices=ix, material=0)])], skins=[dict(joints=list(range(22)), inverseBindMatrices=iv, skeleton=0)], materials=[dict(name="person", normalTexture=dict(index=1), pbrMetallicRoughness=dict(baseColorTexture=dict(index=0), metallicFactor=0, roughnessFactor=.8), alphaMode="MASK", alphaCutoff=.5, doubleSided=True)], textures=[dict(extensions=dict(EXT_texture_webp=dict(source=i))) for i in (0, 1)], images=[dict(bufferView=i, mimeType="image/webp") for i in (iv_img, iv_n)], accessors=accs, bufferViews=views, buffers=[dict(byteLength=len(blob) + (-len(blob) % 4))])
     js_ = json.dumps(G).encode(); js_ += b" " * (-len(js_) % 4); blob += b"\0" * (-len(blob) % 4); open(f"{OUT}/{name}.glb", "wb").write(struct.pack("<4sII", b"glTF", 2, 28 + len(js_) + len(blob)) + struct.pack("<I4s", len(js_), b"JSON") + js_ + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
     print(name, "tris", len(Im) // 3, "verts", len(Pm), "height", round(float(Pm[:, 1].max()), 2), "kb", (len(blob) + 2000) // 1024, flush=True)
 
-OL, TAN, BRN = (.97, .88, .78), (.90, .78, .66), (.72, .58, .47)
+OL, TAN, BRN = (1.0, .95, .89), (.92, .83, .74), (.74, .62, .52)
 CAST = dict(
   hero=dict(suit="male_casualsuit05", top=None, shoes="shoes06", hair="short04", hairc="14100d", beard=.80, tone=OL, muscle="maxmuscle", height=.35, tint=(0, 0), extra=("shades",), seed=3),
   youssef=dict(suit="male_casualsuit04", top="e6e6e2", shoes="shoes05", hair="short02", hairc="1c1512", beard=.45, tone=OL, tint=(1, .0), seed=4, height=.15),

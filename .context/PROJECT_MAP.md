@@ -1,13 +1,13 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2026-12-31 17:20 · 18 files · ~8,481 tokens_
+_llm_extractor v3.0 · 2026-12-31 18:28 · 13 files · ~8,473 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 25, tsx 8, py 7, json 4, js 4, md 3, bash 2, html 1, yaml 1, css 1
+**Files:** ts 30, py 11, tsx 8, json 4, js 4, md 3, bash 2, html 1, yaml 1, css 1
 **Manifests:**
-- `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript, @types/express
+- `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
 ## Structure
 ```
@@ -19,33 +19,23 @@ GTA-ouail/
   src/
     components/
       CityMap.tsx [sig]
-      GameHud.tsx [sig]
       GraphicsDrawer.tsx [sig]
       MinimapRadar.tsx [sig]
-      StatusModal.tsx [sig]
       TitleScreen.tsx [sig]
+      GameHud.tsx [omitted]
+      StatusModal.tsx [omitted]
     game/
-      oujda/
-        polygonColliders.ts [sig]
-        oujda.test.ts [omitted]
-        oujdaCity.ts [omitted]
-        oujdaWorld.ts [omitted]
-        roadGraph.ts [omitted]
+      oujda/ (7 files omitted)
       vehicleModels.ts [sig]
-      … +18 files omitted
+      … +21 files omitted
     App.tsx [sig]
     index.css
     main.tsx
   tools/
     characters/ (1 files omitted)
     oujda/
-      build.sh
-      compress.mjs
-      fetch_overture.py [sig]
-      build_city.py [omitted]
-      build_layout.py [omitted]
-      build_props.py [omitted]
-      facades.py [omitted]
+      facade_models.py [sig]
+      … +10 files omitted
     vehicles/ (1 files omitted)
     README.md
   index.html
@@ -300,61 +290,6 @@ export function CityMap({ hud, onSetWaypoint }: CityMapProps) { … }
 }
 ```
 
-### src/components/GameHud.tsx · signatures only
-```tsx
-import { useEffect, useState } from 'react';
-import { Crosshair, Gamepad2, Pause, Phone, Sliders, Sun, Volume2, VolumeX } from 'lucide-react';
-import { GraphicsSettings, HudSnapshot, WeaponId } from '../game/types';
-import { MinimapRadar } from './MinimapRadar';
-import { GraphicsDrawer } from './GraphicsDrawer';
-
-interface GameHudProps {
-  hud: HudSnapshot;
-  graphicsOpen: boolean;
-  onToggleGraphics: () => void;
-  onUpdateGraphics: (patch: Partial<GraphicsSettings>) => void;
-  onPause: () => void;
-  onOpenMechanic: () => void;
-  onToggleMute: () => void;
-  onCycleTime: () => void;
-  onSelectWeapon: (weapon: WeaponId) => void;
-  onCycleCamera: () => void;
-  onCycleRadio: () => void;
-  onToggleMouseAim: () => void;
-  onSetSensitivity: (value: number) => void;
-  onTriggerAction: (
-    action: 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs',
-    active?: boolean
-  ) => void;
-  onVirtualMove: (x: number, y: number) => void;
-}
-
-const WEAPON_OPTIONS: { id: WeaponId; key: string; label: string }[] = [
-  { id: 'unarmed', key: '1', label: 'Combo' },
-  { id: 'pistol', key: '2', label: 'Pistol' },
-  { id: 'carbine', key: '3', label: 'Carbine' },
-  { id: 'shotgun', key: '4', label: 'Shotgun' },
-];
-
-export function GameHud({
-  hud,
-  graphicsOpen,
-  onToggleGraphics,
-  onUpdateGraphics,
-  onPause,
-  onOpenMechanic,
-  onToggleMute,
-  onCycleTime,
-  onSelectWeapon,
-  onCycleCamera,
-  onCycleRadio,
-  onToggleMouseAim,
-  onSetSensitivity,
-  onTriggerAction,
-  onVirtualMove,
-}: GameHudProps) { … }
-```
-
 ### src/components/GraphicsDrawer.tsx · signatures only
 ```tsx
 import { Sliders, X } from 'lucide-react';
@@ -405,49 +340,6 @@ interface MinimapRadarProps {
 }
 
 export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) { … }
-```
-
-### src/components/StatusModal.tsx · signatures only
-```tsx
-import { CityMap } from './CityMap';
-import { oujda } from '../game/oujda/oujdaWorld';
-import { useEffect, useState } from 'react';
-import { Car, Compass, Keyboard } from 'lucide-react';
-import { DELIVERABLE_VEHICLES, DISTRICTS, MISSIONS } from '../game/worldData';
-import { HudSnapshot, TimeOfDay } from '../game/types';
-
-interface StatusModalProps {
-  hud: HudSnapshot;
-  initialTab?: 'gps' | 'mechanic' | 'controls';
-  onResume: () => void;
-  onRespawn: () => void;
-  onReturnTitle: () => void;
-  onTeleport: (districtId: string) => void;
-  onSetWaypoint: (p: { x: number; z: number } | null) => void;
-  onStartMission: (missionIdx: number) => void;
-  onSelectTimeOfDay: (tod: TimeOfDay) => void;
-  onDeliverVehicle: (specId: string) => void;
-}
-
-const TIME_OPTS: { id: TimeOfDay; label: string }[] = [
-  { id: 'golden', label: 'Golden Hour' },
-  { id: 'noon', label: 'High Noon' },
-  { id: 'sunset', label: 'Vice Sunset' },
-  { id: 'night', label: 'Midnight' },
-];
-
-export function StatusModal({
-  hud,
-  initialTab,
-  onResume,
-  onRespawn,
-  onReturnTitle,
-  onTeleport,
-  onSetWaypoint,
-  onStartMission,
-  onSelectTimeOfDay,
-  onDeliverVehicle,
-}: StatusModalProps) { … }
 ```
 
 ### src/components/TitleScreen.tsx · signatures only
@@ -520,6 +412,8 @@ export const VEHICLE_SPECS: Record<VehicleBrand, VehicleSpec> = {
   grand_taxi: V('Grand Taxi 240', 'taxi', 1.79, 4.72, 0.325, [0.38, 0.5, 0.08], 1500, 47, 16, 2.7, [0xe9e4d4, 0xf0eee6, 0xd9cfae]),
   sedan: V('Berline', 'sedan', 1.8, 4.55, 0.32, [0.38, 0.48, 0.05], 1450, 55, 22, 2.9),
   hatch: V('Citadine', 'sedan', 1.74, 3.95, 0.3, [0.36, 0.5, 0.08], 1120, 50, 21, 3.2),
+  s600: V('Mercedes S600', 'sedan', 1.89, 5.21, 0.345, [0.4, 0.5, 0.06], 2190, 64, 25, 2.8, [0x3a3f45, 0x15171b, 0x8d9298, 0x1f2c44, 0x5a1a20]),
+  phantom: V('Rolls Phantom', 'sedan', 1.99, 5.83, 0.395, [0.42, 0.6, 0.06], 2560, 62, 23, 2.4, [0x1b1d22, 0x24324e, 0x4a1420, 0xe9ebee]),
   g63: V('G63', 'suv', 1.92, 4.6, 0.4, [0.42, 0.82, 0.3], 2500, 56, 24, 2.6, [0x15171b, 0x2c3036, 0xe9ebee, 0x3f5a48, 0x6f757d]),
   pickup: V('Pickup 4x4', 'pickup', 1.88, 5.2, 0.39, [0.4, 0.78, 0.28], 2050, 50, 20, 2.6, [0xe9ebee, 0xa9adb3, 0x7a1420, 0x24406e, 0x2c3036]),
   van: V('Fourgonnette', 'van', 1.92, 4.95, 0.335, [0.42, 0.84, 0.98], 1900, 44, 15, 2.4, [0xf2f3f4, 0xe4e6e8, 0x3d5f8f, 0xc9bda6]),
@@ -688,29 +582,6 @@ function buildSculptedHelicopter(
 export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures: VehicleTextureBag, castShadow = true): VehicleRig { … }
 ```
 
-### src/game/oujda/polygonColliders.ts · signatures only
-```ts
-const CELL = 24;
-const key = (i: number, j: number) => ( … ) * 8192 + (j + 4096);
-
-export interface PushResult { x: number; z: number; vx: number; vz: number; hit: boolean; normalX: number; normalZ: number; impact: number }
-
-export class PolygonColliders {
-  readonly polys: { h: number; p: Float32Array; x0: number; z0: number; x1: number; z1: number }[] = [];
-  private grid = new Map<number, number[]>();
-
-  add(src: number[]) { … }
-  near(x: number, z: number): number[] { … }
-
-  private static inside(p: Float32Array, x: number, z: number) { … }
-  heightAt(x: number, z: number): number { … }
-
-  push(x: number, z: number, r: number, y: number, vx: number, vz: number, out: PushResult): PushResult { … }
-
-  raycast(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number { … }
-}
-```
-
 ### tools/README.md
 ```md
 # Asset pipelines
@@ -721,11 +592,13 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 | What | Script | Output |
 |---|---|---|
 | Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
-| Oujda: streets, blocks, landmarks, facades, Blender bake | `oujda/build.sh <python> <work dir> <node dir>` | `public/world/oujda/` |
-| People (19 characters, shared animation clips) | `characters/build_characters.py <makehuman data> <mocap dir> <out>` | `public/models/people/` |
+| Oujda: streets, blocks, stadium, landmarks, facades modelled and baked in Blender | `oujda/build.sh <python> <work dir> <node dir> <scan pictures dir> [fast]` | `public/world/oujda/` |
+| Light panoramas | `oujda/environments.py <work>/env <out>` | `public/world/env/` |
+| People (19 characters, shared animation clips) | `characters/build_characters.py <makehuman data> <mocap dir> <2k textures dir> <out>`, then `oujda/compress.mjs` | `public/models/people/` |
 | Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
 
-`n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places.
+`n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places. A second extract in `<work>/ext/` is merged by id (the quarter around the Stade d'Honneur).
+`oujda/stadium.py` holds the Stade d'Honneur, measured from aerial photographs; missing streets of houses are filled in along the real street grid.
 The bridge between Solaris and Oujda, the coast, shop signs and building facades are invented; street layout, street names, building footprints and landmark positions come from the map data.
 
 URL switches: `?autostart=1`, `?city=solaris`, `?quality=low|high`.
@@ -733,58 +606,132 @@ URL switches: `?autostart=1`, `?city=solaris`, `?quality=low|high`.
 Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts`
 ```
 
-### tools/oujda/build.sh
-```bash
-#!/bin/sh
-set -e
-here=$(cd "$(dirname "$0")" && pwd); out="$here/../../public/world/oujda"; PY=$1; W=$2; N=$3; mkdir -p "$out"
-[ "$4" = fast ] || { "$PY" "$here/build_layout.py" "$W" "$out"; "$PY" "$here/facades.py" "$out"; }
-"$PY" "$here/build_city.py" "$W"; "$PY" "$here/build_props.py" "$W"
-cp "$here/compress.mjs" "$N/"
-for f in city detail props; do (cd "$N" && node compress.mjs "$W/${f}_raw.glb" "$W/$f.glb"); gzip -9 -c "$W/$f.glb" > "$out/$f.bin"; done
-"$PY" -c "import json,sys; c=json.load(open('$out/city.json')); c['solids']=json.load(open('$W/extra_colliders.json')); json.dump(c,open('$out/city.json','w'),separators=(',',':'),ensure_ascii=False)"
-```
-
-### tools/oujda/compress.mjs
-```js
-import { NodeIO } from '@gltf-transform/core';
-import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { weld, quantize, reorder, meshopt } from '@gltf-transform/functions';
-import { MeshoptEncoder, MeshoptDecoder } from 'meshoptimizer';
-const [, , input, output] = process.argv;
-await MeshoptEncoder.ready; await MeshoptDecoder.ready;
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder, 'meshopt.decoder': MeshoptDecoder });
-const doc = await io.read(input);
-const opts = { encoder: MeshoptEncoder, level: 'high', quantizePosition: 14, quantizeNormal: 8, quantizeTexcoord: 16, quantizeColor: 8, quantizeWeight: 8, quantizationVolume: 'mesh' };
-await doc.transform(weld(), meshopt(opts));
-await io.write(output, doc);
-```
-
-### tools/oujda/fetch_overture.py · signatures only
+### tools/oujda/facade_models.py · signatures only
 ```py
-import requests,io,re,sys,json,concurrent.futures as cf
-import pyarrow.parquet as pq, pyarrow as pa, pyarrow.compute as pc
-B="https://overturemaps-us-west-2.s3.amazonaws.com/"; REL="release/2026-12-16.0/"
-S=requests.Session(); S.mount("https://",requests.adapters.HTTPAdapter(pool_maxsize=64,max_retries=4))
-class R(io.RawIOBase):
-    def __init__(s,k,size): s.k=k;s.n=size;s.p=0;s.cache={}
-    def readable(s):return True
-    def seekable(s):return True
-    def tell(s):return s.p
-    def seek(s,o,w=0):
+"""Models every Oujda facade sheet in 3D and bakes it (Cycles) -> <out>/<sheet>_{color,normal,mask}.png
+
+  python facade_models.py <work dir> <realistic pictures dir> <out dir> [sheet ...]
+Upper-floor sheets are 3 bays x 3 storeys (9.6 x 9.3 m), street-level sheets 3 units x 1 storey (9.6 x 4 m).
+color = albedo x ambient occlusion ; normal = tangent normal ; mask = R tintable wall, G glass 1 / lit sign .5, B depth
+"""
+import sys, math, os, random
+import bpy, numpy as np, shapely
+from shapely.geometry import Polygon, box
+from shapely import affinity
+from PIL import Image, ImageDraw, ImageFont
+WORK, PICS, OUT = sys.argv[1:4]; os.makedirs(OUT, exist_ok=True)
+W, B, F = 9.6, 3.2, 3.1; RES = 1024; ZLO, ZHI = -.8, .3
+UPPER = ["resid", "deco", "moor", "modern", "medina", "glass", "office", "side", "riad"]; STREET = ["shopA", "shopB", "shopC", "shopD", "shopE", "doors", "medinaG", "arcade"]; EXTRA = {"railing": 1.0, "clock": 9.6, "seats": .8}
+M = dict(wall=((250, 250, 250), None, 1, "t"), wall2=((228, 226, 222), None, 1, "t"), trim=((246, 240, 228), "plaster", 2, ""), stone=((206, 184, 150), "stone_blocks", 1.4, ""), smooth=((214, 198, 172), "sandstone", 2, ""),
+  white=((236, 234, 228), None, 1, ""), alu=((150, 154, 158), None, 1, ""), dark=((44, 44, 46), None, 1, ""), iron=((30, 30, 32), None, 1, ""), glass=((46, 58, 66), None, 1, "g"), glassl=((92, 108, 116), None, 1, "g"), curtain=((222, 206, 178), "fabric", .7, "g"), curtain2=((176, 112, 82), "fabric", .7, "g"),
+  green=((38, 92, 74), "wood", 1, ""), blue=((44, 88, 132), "wood", 1, ""), brown=((112, 68, 40), "wood", 1, ""), wood=((138, 92, 56), "dark_wood", 1.2, ""), door=((98, 60, 36), "wood_planks", 1.2, ""), brass=((196, 148, 62), "brass", 1, ""), rust=((142, 96, 70), "rusty_metal", 1.5, ""), steel=((166, 170, 172), "corrugated_metal", 1.2, ""),
+  black=((14, 14, 15), None, 1, ""), pot=((176, 92, 58), None, 1, ""), leaf=((64, 104, 46), "hedge", .8, ""), bloom=((206, 54, 112), "hedge", .6, ""), conc=((176, 170, 160), "concrete", 2, ""), pipe=((190, 186, 178), None, 1, ""), light=((255, 236, 196), None, 1, "g"), floor=((150, 134, 112), "terrazzo", 1, "g"), seat=((24, 118, 74), None, 1, ""))
+ZEL = {}
+rng = random.Random(7)
+class G:
+    def __init__(s): s.m = {}
+    def add(s, mat, vs, fs):
         ...
-    def read(s,n=-1):
-        ...
-    def readinto(s,b):
-        ...
-def ls(theme,typ):
+g = G()
+def bx(m, x0, x1, y0, y1, z0, z1):
     ...
-def fetch(theme,typ,bb,cols=None):
+def bev(m, x0, x1, y0, y1, z0, z1, b=.02):
+    """box with a chamfered front"""
     ...
-if __name__=="__main__":
-    bb=[float(x) for x in sys.argv[3].split(",")]; t=fetch(sys.argv[1],sys.argv[2],bb)
-    print(t.num_rows); print(t.schema.names); pq.write_table(t,sys.argv[4])
+def flat(m, P, z):
+    ...
+def sides(m, P, z0, z1):
+    ...
+def ext(m, P, z0, z1): flat(m, P, z1); sides(m, P, z0, z1)
+def cyl(m, cx, cy, r, z0, z1, n=20): ext(m, Polygon([(cx + r * math.cos(6.2832 * i / n), cy + r * math.sin(6.2832 * i / n)) for i in range(n)]), z0, z1)
+def shape(cx, y0, w, h, k="rect"):
+    ...
+def grown(P, d): return P.buffer(d, join_style="mitre", mitre_limit=2)
+HOLES = []
+def hole(P, depth, m="wall"): HOLES.append(P); sides(m, P, -depth, 0)
+def bars(P, z, step=.12, m="iron", rail=True, r=.011):
+    ...
+def frame(P, z, col="white", nx=2, ny=1, t=.055, cur=None, gl="glass"):
+    """glazed frame filling the opening P at depth z"""
+    ...
+def louvre(m, x0, x1, y0, y1, z=.012, t=.05, n=None):
+    ...
+def sill(cx, w, y, m="trim", d=.12): bev(m, cx - w / 2 - .1, cx + w / 2 + .1, y - .09, y, -.02, d, .015)
+def surround(P, t, m="trim", d=.05, base=True):
+    ...
+def plants(cx, w, y, z=.10, bloom=True):
+    ...
+def ac(x, y):
+    ...
+def pipe(x, y0, y1, r=.05, m="pipe"):
+    ...
+def course(y, h=.16, d=.09, m="trim", steps=2):
+    ...
+def zell(x0, x1, y0, y1, z=.012, s=1.0, kind="zellige"): bx(f"{kind}@{s}", x0, x1, y0, y1, 0, z)
+def finish(H, back=None):
+    ...
+
+def bays():
+    ...
+def resid():
+    ...
+def deco():
+    ...
+def moor():
+    ...
+def riad():
+    ...
+def modern():
+    ...
+def medina():
+    ...
+def glass():
+    ...
+def office():
+    ...
+def side():
+    ...
+
+AR = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SHOPS = [("Boulangerie El Baraka", "مخبزة البركة", (150, 40, 32)), ("Café Ziri", "مقهى زيري", (34, 66, 52)), ("Pharmacie Al Amal", "صيدلية الأمل", (20, 110, 74)), ("Téléboutique Oriental", "هواتف الشرق", (24, 70, 140)), ("Épicerie Lazaret", "مواد غذائية", (182, 116, 30)), ("Coiffure Salon", "صالون الحلاقة", (60, 34, 66)),
+  ("Tissus Andalous", "الأثواب الأندلسية", (120, 26, 60)), ("Snack Angad", "سناك أنكاد", (190, 62, 28)), ("Librairie El Massira", "مكتبة المسيرة", (30, 58, 104)), ("Bijouterie Oujda", "مجوهرات وجدة", (48, 40, 32)), ("Pâtisserie Karane", "حلويات كران", (168, 92, 40)), ("Quincaillerie", "عقاقير", (66, 72, 78)),
+  ("Épices du Souk", "عطارة السوق", (156, 72, 28)), ("Babouches & Cuir", "بلغة وجلد", (104, 62, 34)), ("Chaussures Sport", "أحذية رياضية", (26, 34, 48))]
+def sign(fr, ar, c):
+    ...
+def stock(x0, x1, y0, y1, z, kind):
+    """goods on shelves"""
+    ...
+def lantern(x, y, z=.12):
+    ...
+def shop(k):
+    ...
+def leafdoor(P, m, z=-.18, stud=False):
+    ...
+def doors():
+    ...
+def medinaG():
+    ...
+def arcade():
+    ...
+def railing():
+    ...
+def clock():
+    ...
+def seats():
+    ...
+SHEETS = {**{n: (globals()[n], 9.3) for n in UPPER}, **{f"shop{c}": ((lambda k: lambda: shop(k))(i), 4.0) for i, c in enumerate("ABCDE")}, "doors": (doors, 4.0), "medinaG": (medinaG, 4.0), "arcade": (arcade, 4.0), **{n: (globals()[n], h) for n, h in EXTRA.items()}}
+
+lin = lambda c: tuple(((v / 255 + .055) / 1.055) ** 2.4 if v / 255 > .04045 else v / 255 / 12.92 for v in c) + (1,)
+def image(key):
+    """scan brightness normalised to a mean of one"""
+    ...
+def material(name, mode):
+    ...
+def bake(name):
+    ...
+if __name__ == "__main__":
+    for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 38 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (951 KB), src/game/gameEngine.ts (174 KB)
+- omitted (budget): 52 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (176 KB)

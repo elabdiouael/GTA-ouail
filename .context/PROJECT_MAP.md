@@ -1,38 +1,69 @@
-# Project: Gta-main
-_llm_extractor v3.0 · 2026-12-30 11:29 · 11 files · ~5,200 tokens_
+# Project: GTA-ouail
+_llm_extractor v3.0 · 2026-12-31 16:14 · 17 files · ~8,622 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 12, tsx 7, json 4, bash 1, md 1, html 1, yaml 1, css 1
+**Files:** ts 13, tsx 7, json 4, js 2, bash 1, md 1, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript, @types/express
 
 ## Structure
 ```
-Gta-main/
+GTA-ouail/
   .github/workflows/
     ai-context-map.yml
+  scripts/
+    download-assets.mjs [sig]
+    download-characters.mjs [sig]
   src/
     components/
+      GameHud.tsx [sig]
       GraphicsDrawer.tsx [sig]
       MinimapRadar.tsx [sig]
       StatusModal.tsx [sig]
       TitleScreen.tsx [sig]
-      GameHud.tsx [omitted]
     game/
+      types.ts
       vehicleModels.ts [sig]
       … +10 files omitted
     App.tsx [sig]
     index.css
     main.tsx
+  .env.example
+  AGENTS.md
   index.html
   vite.config.ts [sig]
-  … +6 files omitted
+  metadata.json [omitted]
+  package.json [omitted]
+  tsconfig.json [omitted]
+  vercel.json [omitted]
 ```
 
 ## Files
+
+### .env.example
+```bash
+GEMINI_API_KEY="***"
+
+APP_URL="MY_APP_URL"
+```
+
+### AGENTS.md
+```md
+<!-- >>> AI_CONTEXT_MAP_RULE >>> -->
+# Gta-main — Navigation & Context Rule
+
+A lightweight, auto-updated map of this repository is maintained at `.context/PROJECT_MAP.md` (stack overview, API endpoints, frontend routes, data models, directory tree, and function signatures).
+
+## Mandatory Workflow
+1. **Read the map first:** Before running broad searches (`grep`, `find_by_name`, or listing directories) to locate files, endpoints, or symbols, read `.context/PROJECT_MAP.md`.
+2. **Surgical file reads:** Use the map to identify the exact target files, then open ONLY those files. Do not read unrelated files.
+3. **Trust disk over map:** `.context/PROJECT_MAP.md` refreshes automatically before commits (and in CI if enabled). If a file was modified during the current session, always trust the actual file on disk.
+4. **Stay lean:** Do not regenerate full codebase dumps or commit secrets/credentials. Only update `.context/PROJECT_MAP.md` manually if major files/endpoints were added and no hook/CI ran.
+<!-- <<< AI_CONTEXT_MAP_RULE <<< -->
+```
 
 ### index.html
 ```html
@@ -126,10 +157,68 @@ jobs:
           fi
 ```
 
+### scripts/download-assets.mjs · signatures only
+```js
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ASSETS = [
+  {
+    dest: 'public/models/vehicles/ferrari.glb',
+    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/ferrari.glb',
+    note: 'Studio-grade Ferrari 458 Italia GLB (interior, brake calipers, multi-spoke rims, glass)',
+  },
+  {
+    dest: 'public/models/characters/protagonist.glb',
+    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb',
+    note: 'Rigged tactical character with Idle, Walk, Run animations (re-shaded dark obsidian)',
+  },
+  {
+    dest: 'public/models/characters/civilian.glb',
+    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Michelle.glb',
+    note: 'Realistic modern streetwear human character (auto-retargeted Walk/Run)',
+  },
+];
+
+async function downloadGlb(url, destRel) { … }
+
+async function main() { … }
+
+main().catch((err) => { … });
+```
+
+### scripts/download-characters.mjs · signatures only
+```js
+import fs from 'node:fs';
+import path from 'node:path';
+
+const OUT_DIR = path.resolve(process.cwd(), 'public/models/characters');
+
+const MODELS = [
+  {
+    file: 'protagonist.glb',
+    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb',
+    note: 'Realistic rigged tactical human with Idle, Walk, Run clips',
+  },
+  {
+    file: 'civilian.glb',
+    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Michelle.glb',
+    note: 'Realistic rigged civilian character (borrows Walk/Run clips automatically)',
+  },
+];
+
+async function downloadFile(url, dest) { … }
+
+async function main() { … }
+
+main().catch((err) => { … });
+```
+
 ### src/App.tsx · signatures only
 ```tsx
 import { useEffect, useRef, useState } from 'react';
 import { Gta7GameEngine } from './game/gameEngine';
+import { REALISTIC_GRAPHICS_DEFAULTS } from './game/realismPipeline';
 import { HudSnapshot } from './game/types';
 import { TitleScreen } from './components/TitleScreen';
 import { GameHud } from './components/GameHud';
@@ -183,16 +272,7 @@ const INITIAL_HUD: HudSnapshot = {
   aimTargetZone: 'none',
   aimTargetHp: null,
   hitFeedback: null,
-  graphics: {
-    bloom: true,
-    volumetricLight: true,
-    interiorMapping: true,
-    planarReflections: true,
-    wetRoad: true,
-    dof: true,
-    motionBlur: true,
-    exposure: 1.15,
-  },
+  graphics: { ...REALISTIC_GRAPHICS_DEFAULTS },
   playerX: 0,
   playerZ: 28,
   playerHeading: Math.PI,
@@ -257,6 +337,61 @@ import App from './App.tsx';
 import './index.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
+```
+
+### src/components/GameHud.tsx · signatures only
+```tsx
+import { useEffect, useState } from 'react';
+import { Crosshair, Gamepad2, Pause, Phone, Sliders, Sun, Volume2, VolumeX } from 'lucide-react';
+import { GraphicsSettings, HudSnapshot, WeaponId } from '../game/types';
+import { MinimapRadar } from './MinimapRadar';
+import { GraphicsDrawer } from './GraphicsDrawer';
+
+interface GameHudProps {
+  hud: HudSnapshot;
+  graphicsOpen: boolean;
+  onToggleGraphics: () => void;
+  onUpdateGraphics: (patch: Partial<GraphicsSettings>) => void;
+  onPause: () => void;
+  onOpenMechanic: () => void;
+  onToggleMute: () => void;
+  onCycleTime: () => void;
+  onSelectWeapon: (weapon: WeaponId) => void;
+  onCycleCamera: () => void;
+  onCycleRadio: () => void;
+  onToggleMouseAim: () => void;
+  onSetSensitivity: (value: number) => void;
+  onTriggerAction: (
+    action: 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs',
+    active?: boolean
+  ) => void;
+  onVirtualMove: (x: number, y: number) => void;
+}
+
+const WEAPON_OPTIONS: { id: WeaponId; key: string; label: string }[] = [
+  { id: 'unarmed', key: '1', label: 'Combo' },
+  { id: 'pistol', key: '2', label: 'Pistol' },
+  { id: 'carbine', key: '3', label: 'Carbine' },
+  { id: 'shotgun', key: '4', label: 'Shotgun' },
+];
+
+export function GameHud({
+  hud,
+  graphicsOpen,
+  onToggleGraphics,
+  onUpdateGraphics,
+  onPause,
+  onOpenMechanic,
+  onToggleMute,
+  onCycleTime,
+  onSelectWeapon,
+  onCycleCamera,
+  onCycleRadio,
+  onToggleMouseAim,
+  onSetSensitivity,
+  onTriggerAction,
+  onVirtualMove,
+}: GameHudProps) { … }
 ```
 
 ### src/components/GraphicsDrawer.tsx · signatures only
@@ -372,226 +507,553 @@ const TIME_PRESETS: { id: TimeOfDay; label: string }[] = [
 export function TitleScreen({ timeOfDay, onStart, onSelectTimeOfDay }: TitleScreenProps) { … }
 ```
 
+### src/game/types.ts
+```ts
+export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
+
+export type TimeOfDay = 'golden' | 'noon' | 'sunset' | 'night';
+
+export type WeaponId = 'unarmed' | 'pistol' | 'carbine' | 'shotgun';
+
+export type VehicleKind =
+  | 'hypercar'
+  | 'muscle'
+  | 'suv'
+  | 'sedan'
+  | 'taxi'
+  | 'police'
+  | 'swat'
+  | 'helicopter';
+
+export type VehicleBrand =
+  | 'lamborghini'
+  | 'ferrari'
+  | 'porsche'
+  | 'g63'
+  | 'bugatti'
+  | 'charger_police'
+  | 'swat_suv'
+  | 'petit_taxi'
+  | 'sedan'
+  | 'h160_heli'
+  | 'police_heli';
+
+export type LocomotionState =
+  | 'idle'
+  | 'walk'
+  | 'jog'
+  | 'sprint'
+  | 'crouch'
+  | 'crouch_walk'
+  | 'slide'
+  | 'vault'
+  | 'jump'
+  | 'fall'
+  | 'land'
+  | 'roll'
+  | 'swim'
+  | 'melee'
+  | 'knockdown'
+  | 'driving';
+
+export interface GraphicsSettings {
+  bloom: boolean;
+  volumetricLight: boolean;
+  interiorMapping: boolean;
+  planarReflections: boolean;
+  wetRoad: boolean;
+  dof: boolean;
+  motionBlur: boolean;
+  exposure: number;
+}
+
+export interface Vec2 {
+  x: number;
+  z: number;
+}
+
+export interface AABBCollider {
+  id: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  maxY: number;
+  kind: 'building' | 'prop' | 'wall' | 'water_edge';
+}
+
+export interface BuildingSpec {
+  id: string;
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+  style: 'skyscraper' | 'artdeco' | 'residential' | 'warehouse' | 'landmark' | 'tower';
+  colorHex: number;
+  accentHex: number;
+  district: string;
+}
+
+export interface StuntRampSpec {
+  id: string;
+  x: number;
+  z: number;
+  width: number;
+  length: number;
+  height: number;
+  heading: number;
+  name: string;
+}
+
+export interface CustomsGarageSpec {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  heading: number;
+}
+
+export interface VehicleSpawnSpec {
+  id: string;
+  name: string;
+  kind: VehicleKind;
+  brand: VehicleBrand;
+  x: number;
+  z: number;
+  heading: number;
+  colorHex: number;
+  maxSpeed: number;
+  accel: number;
+  handling: number;
+}
+
+export interface DistrictInfo {
+  id: string;
+  name: string;
+  subtitle: string;
+  spawnX: number;
+  spawnZ: number;
+  spawnHeading: number;
+}
+
+export interface MissionDef {
+  id: string;
+  title: string;
+  objective: string;
+  type: 'race' | 'heist' | 'stunt' | 'recon';
+  checkpoints: { x: number; y: number; z: number; radius: number }[];
+  reward: number;
+  wantedOnStart: number;
+}
+
+export interface MinimapBlip {
+  x: number;
+  z: number;
+  kind:
+    | 'vehicle'
+    | 'police'
+    | 'police_heli'
+    | 'swat'
+    | 'mission'
+    | 'helicopter'
+    | 'ped'
+    | 'ramp'
+    | 'customs'
+    | 'roadblock';
+  heading?: number;
+  visionCone?: boolean;
+}
+
+export interface DeliverableVehicleSpec {
+  id: string;
+  name: string;
+  brand: VehicleBrand;
+  kind: VehicleKind;
+  price: number;
+  colorHex: number;
+  maxSpeed: number;
+  accel: number;
+  handling: number;
+  tag: string;
+}
+
+export interface HudSnapshot {
+  gameState: GameState;
+  timeOfDay: TimeOfDay;
+  clockText: string;
+  district: string;
+  health: number;
+  maxHealth: number;
+  armor: number;
+  stamina: number;
+  cash: number;
+  wantedStars: number;
+  wantedFlashing: boolean;
+  wantedCooldownRatio: number;
+  policeEvading: boolean;
+  policeDispatchText: string | null;
+  bustedProgress: number;
+  weapon: WeaponId;
+  ammo: number;
+  maxAmmo: number;
+  crouching: boolean;
+  locomotion: LocomotionState;
+  inVehicle: boolean;
+  vehicleName: string;
+  vehicleKind: VehicleKind | null;
+  speedKmh: number;
+  rpmRatio: number;
+  altitudeM: number;
+  gear: string;
+  nitroRatio: number;
+  vehicleHealth: number;
+  sirenActive: boolean;
+  headlightsHigh: boolean;
+  interactPrompt: string | null;
+  customsPrompt: string | null;
+  missionTitle: string | null;
+  missionObjective: string | null;
+  missionDistanceM: number | null;
+  bannerText: string | null;
+  bannerSubtext: string | null;
+  bannerTone: 'gold' | 'red' | 'cyan';
+  muted: boolean;
+  radioStation: string;
+  cameraMode: 'chase' | 'cinematic' | 'hood';
+  mouseAimLocked: boolean;
+  mouseSensitivity: number;
+  aimTargetZone: 'none' | 'body' | 'head';
+  aimTargetHp: number | null;
+  hitFeedback: { zone: 'body' | 'head'; damage: number; seq: number } | null;
+  graphics: GraphicsSettings;
+  playerX: number;
+  playerZ: number;
+  playerHeading: number;
+  blips: MinimapBlip[];
+  stats: {
+    topSpeedKmh: number;
+    distanceKm: number;
+    missionsCleared: number;
+    bestStuntM: number;
+    maxWanted: number;
+  };
+}
+
+export interface HumanoidPose {
+  pelvisX?: number;
+  pelvisY: number;
+  pelvisPitch: number;
+  pelvisRoll: number;
+  pelvisYaw: number;
+  spinePitch: number;
+  spineRoll?: number;
+  spineYaw: number;
+  headYaw: number;
+  headPitch: number;
+  leftHipX: number;
+  leftHipZ: number;
+  leftKneeX: number;
+  leftAnkleX: number;
+  rightHipX: number;
+  rightHipZ: number;
+  rightKneeX: number;
+  rightAnkleX: number;
+  leftShoulderX: number;
+  leftShoulderZ: number;
+  leftElbowX: number;
+  rightShoulderX: number;
+  rightShoulderZ: number;
+  rightElbowX: number;
+  bodyScaleX: number;
+  bodyScaleY: number;
+}
+```
+
 ### src/game/vehicleModels.ts · signatures only
 ```ts
 import * as THREE from 'three';
 import { VehicleBrand } from './types';
-import { ProceduralTextureSet } from './textures';
-import { createVolumetricBeamMaterial } from './shaders';
+import { instantiateVehicleGlb } from './glbAssets';
 
 export interface VehicleRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
   driverSeat: THREE.Group;
   passengerSeat: THREE.Group;
-  frontSteerPivots: THREE.Group[];
+  driverDoorPivot?: THREE.Group;
   wheels: THREE.Object3D[];
+  frontSteerPivots: THREE.Group[];
+  mainRotor?: THREE.Object3D;
+  tailRotor?: THREE.Object3D;
   paintMat: THREE.MeshPhysicalMaterial;
+  headlightMat: THREE.MeshStandardMaterial;
   brakeLightMat: THREE.MeshStandardMaterial;
   reverseLightMat: THREE.MeshStandardMaterial;
   blinkerLeftMat?: THREE.MeshStandardMaterial;
   blinkerRightMat?: THREE.MeshStandardMaterial;
-  headlightMat: THREE.MeshStandardMaterial;
-  headlightBeams: THREE.Mesh[];
   sirenRedMat?: THREE.MeshStandardMaterial;
   sirenBlueMat?: THREE.MeshStandardMaterial;
-  searchlightCone?: THREE.Mesh;
-  mainRotor?: THREE.Group;
-  tailRotor?: THREE.Group;
+  headlightBeams: THREE.Mesh[];
   contactShadow: THREE.Mesh;
+  setDoorOpen: (openRatio: number) => void;
 }
 
-interface LoftStation {
-  z: number;
-  wBot: number;
-  wLow: number;
-  wMid: number;
-  wShoulder: number;
-  wHood: number;
-  yBot: number;
-  yLow: number;
-  yMid: number;
-  yShoulder: number;
-  yHood: number;
-  yCenter: number;
+interface VehicleTextureBag {
+  contactShadowMap: THREE.Texture;
 }
 
-let sharedTireMat: THREE.MeshStandardMaterial | null = null;
-let sharedGlassMat: THREE.MeshPhysicalMaterial | null = null;
-let sharedEngineGlassMat: THREE.MeshPhysicalMaterial | null = null;
-let sharedChromeMat: THREE.MeshStandardMaterial | null = null;
-let sharedTitaniumMat: THREE.MeshStandardMaterial | null = null;
-let sharedBrakeDiscMat: THREE.MeshStandardMaterial | null = null;
-let sharedDarkTrimMat: THREE.MeshStandardMaterial | null = null;
-let sharedInteriorMat: THREE.MeshStandardMaterial | null = null;
-let sharedBeamMat: THREE.ShaderMaterial | null = null;
+type Archetype = 'supercar' | 'muscle' | 'police_car' | 'suv' | 'swat' | 'taxi' | 'heli';
 
-function initSharedMaterials() { … }
+interface ArchetypeConfig {
+  archetype: Archetype;
+  length: number;
+  width: number;
+  wheelRadius: number;
+  wheelWidth: number;
+  wheelBaseHalf: number;
+  trackHalf: number;
+  useFerrariGlb: boolean;
+  glbScaleX: number;
+  glbScaleY: number;
+  seatY: number;
+  seatZ: number;
+  seatX: number;
+  doorHingeZ: number;
+  doorLength: number;
+  doorHeight: number;
+  doorBottomY: number;
+  doorWindowH: number;
+}
 
-function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number { … }
+let sharedWheelGeos: {
+  spoke: THREE.BoxGeometry;
+  hub: THREE.CylinderGeometry;
+  disc: THREE.CylinderGeometry;
+  caliper: THREE.BoxGeometry;
+  beamCone: THREE.ConeGeometry;
+  shadowPlane: THREE.PlaneGeometry;
+} | null = null;
 
-function buildLoftedSurface(
-  controlStations: LoftStation[],
-  subdivisionsPerSpan = 3,
-  capBulgeRear = 0.05,
-  capBulgeFront = 0.06
-): THREE.BufferGeometry { … }
+function getSharedWheelGeos() { … }
 
-function buildExtrudedSideProfile(
-  shape: THREE.Shape,
+function resolveArchetype(brand: VehicleBrand): ArchetypeConfig { … }
+
+function extrudeSideProfile(
+  pts: [number, number][],
   width: number,
-  bevelSize = 0.11,
-  bevelThickness = 0.14
-): THREE.BufferGeometry { … }
+  bevelSize = 0.08,
+  bevelThickness = 0.08
+): THREE.ExtrudeGeometry { … }
 
-function buildWheelAssembly(
+function createDriverDoorAssembly(
+  cfg: ArchetypeConfig,
+  paintMat: THREE.MeshPhysicalMaterial,
+  glassMat: THREE.MeshPhysicalMaterial,
+  trimMat: THREE.MeshStandardMaterial,
+  chromeMat: THREE.MeshStandardMaterial,
+  castShadow: boolean
+): THREE.Group { … }
+
+function createSculptedWheel(
   radius: number,
   width: number,
-  rimColorHex: number,
-  caliperColorHex: number,
-  sideSign: number,
+  side: -1 | 1,
+  isFront: boolean,
+  rubberMat: THREE.Material,
+  alloyMat: THREE.Material,
+  darkMetalMat: THREE.Material,
+  caliperMat: THREE.Material,
   castShadow: boolean
-): { spinGroup: THREE.Group; caliperGroup: THREE.Group } {
+): { steerPivot: THREE.Group; spinGroup: THREE.Group } {
+  const g = getSharedWheelGeos();
+  const steerPivot = new THREE.Group();
   const spinGroup = new THREE.Group();
-  const hw = width * 0.5;
-  const rimR = radius * 0.69;
+  steerPivot.add(spinGroup);
 
-  const tirePts: THREE.Vector2[] = [
-    new THREE.Vector2(rimR * 0.96, -hw * 0.92),
-    new THREE.Vector2(radius * 0.87, -hw),
-    new THREE.Vector2(radius * 0.97, -hw * 0.94),
-    new THREE.Vector2(radius, -hw * 0.72),
-    new THREE.Vector2(radius, 0),
-    new THREE.Vector2(radius, hw * 0.72),
-    new THREE.Vector2(radius * 0.97, hw * 0.94),
-    new THREE.Vector2(radius * 0.87, hw),
-    new THREE.Vector2(rimR * 0.96, hw * 0.92),
-  ];
-  const tireGeo = new THREE.LatheGeometry(tirePts, 24);
-  tireGeo.rotateZ(-Math.PI * 0.5);
-  const tire = new THREE.Mesh(tireGeo, sharedTireMat!);
+  const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 24);
+  tireGeo.rotateZ(Math.PI * 0.5);
+  const tire = new THREE.Mesh(tireGeo, rubberMat);
   tire.castShadow = castShadow;
   tire.receiveShadow = true;
   spinGroup.add(tire);
 
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: rimColorHex,
-    roughness: 0.14,
-    metalness: 0.94,
-  });
-
-  const lipGeo = new THREE.TorusGeometry(rimR, radius * 0.048, 10, 24);
-  lipGeo.rotateY(Math.PI * 0.5);
-  const lipOut = new THREE.Mesh(lipGeo, rimMat);
-  lipOut.position.x = sideSign * (hw * 0.88);
-  const lipIn = lipOut.clone();
-  lipIn.position.x = -sideSign * (hw * 0.88);
-  spinGroup.add(lipOut, lipIn);
-
-  const barrelGeo = new THREE.CylinderGeometry(rimR * 0.94, rimR * 0.94, width * 0.84, 20, 1, true);
+  const rimRadius = radius * 0.68;
+  const barrelGeo = new THREE.CylinderGeometry(rimRadius, rimRadius, width * 0.88, 20);
   barrelGeo.rotateZ(Math.PI * 0.5);
-  const barrel = new THREE.Mesh(barrelGeo, sharedDarkTrimMat!);
+  const barrel = new THREE.Mesh(barrelGeo, darkMetalMat);
   spinGroup.add(barrel);
 
-  const spokeLen = rimR * 0.94;
-  const spokeGeo = new THREE.BoxGeometry(0.026, spokeLen, 0.036);
-  const dishOffset = sideSign * (hw * 0.52);
-  const spokeTilt = -sideSign * 0.24;
+  const lipGeo = new THREE.TorusGeometry(rimRadius * 0.96, 0.024, 8, 22);
+  lipGeo.rotateY(Math.PI * 0.5);
+  const lip = new THREE.Mesh(lipGeo, alloyMat);
+  lip.position.x = side * (width * 0.43);
+  spinGroup.add(lip);
 
+  const spokeScale = radius / 0.37;
   for (let i = 0; i < 5; i++) {
-    const baseAngle = (i / 5) * Math.PI * 2;
-    for (const pair of [-0.14, 0.14]) {
-      const a = baseAngle + pair;
-      const spokeWrap = new THREE.Group();
-      spokeWrap.rotation.x = a;
-      const sp = new THREE.Mesh(spokeGeo, rimMat);
-      sp.position.set(dishOffset, spokeLen * 0.5, 0);
-      sp.rotation.z = spokeTilt;
-      spokeWrap.add(sp);
-      spinGroup.add(spokeWrap);
+    const ang = (i / 5) * Math.PI * 2;
+    const spoke = new THREE.Mesh(g.spoke, alloyMat);
+    spoke.scale.set(1, spokeScale, 1);
+    spoke.position.set(
+      side * (width * 0.38),
+      Math.cos(ang) * rimRadius * 0.48,
+      Math.sin(ang) * rimRadius * 0.48
+    );
+    spoke.rotation.x = ang;
+    spinGroup.add(spoke);
+  }
+
+  const hub = new THREE.Mesh(g.hub, alloyMat);
+  hub.rotation.z = Math.PI * 0.5;
+  hub.position.x = side * (width * 0.41);
+  spinGroup.add(hub);
+
+  const disc = new THREE.Mesh(g.disc, alloyMat);
+  disc.scale.setScalar(spokeScale);
+  disc.rotation.z = Math.PI * 0.5;
+  disc.position.x = side * (width * 0.2);
+  spinGroup.add(disc);
+
+  const caliper = new THREE.Mesh(g.caliper, caliperMat);
+  caliper.position.set(side * (width * 0.22), 0.02, isFront ? -radius * 0.36 : radius * 0.36);
+  steerPivot.add(caliper);
+
+  return { steerPivot, spinGroup };
+}
+
+function buildPoliceLightbar(
+  yTop: number,
+  zPos: number,
+  width: number,
+  darkTrimMat: THREE.Material,
+  sirenRedMat: THREE.MeshStandardMaterial,
+  sirenBlueMat: THREE.MeshStandardMaterial
+): THREE.Group { … }
+
+function buildSculptedGroundCar(
+  cfg: ArchetypeConfig,
+  paintMat: THREE.MeshPhysicalMaterial,
+  glassMat: THREE.MeshPhysicalMaterial,
+  trimMat: THREE.MeshStandardMaterial,
+  chromeMat: THREE.MeshStandardMaterial,
+  headlightMat: THREE.MeshStandardMaterial,
+  brakeLightMat: THREE.MeshStandardMaterial,
+  reverseLightMat: THREE.MeshStandardMaterial,
+  blinkerLeftMat: THREE.MeshStandardMaterial,
+  blinkerRightMat: THREE.MeshStandardMaterial,
+  castShadow: boolean
+): THREE.Group { … }
+
+function buildSculptedHelicopter(
+  paintMat: THREE.MeshPhysicalMaterial,
+  glassMat: THREE.MeshPhysicalMaterial,
+  trimMat: THREE.MeshStandardMaterial,
+  chromeMat: THREE.MeshStandardMaterial,
+  headlightMat: THREE.MeshStandardMaterial,
+  sirenRedMat: THREE.MeshStandardMaterial | undefined,
+  sirenBlueMat: THREE.MeshStandardMaterial | undefined,
+  isPolice: boolean,
+  castShadow: boolean
+): {
+  heliGroup: THREE.Group;
+  mainRotor: THREE.Group;
+  tailRotor: THREE.Group;
+} {
+  const heliGroup = new THREE.Group();
+  const setSh = (m: THREE.Mesh) => { … };
+
+  const fuseProfile: [number, number][] = [
+    [-1.65, 0.95],
+    [-1.2, 2.02],
+    [0.55, 2.15],
+    [1.65, 1.78],
+    [2.38, 1.15],
+    [2.1, 0.72],
+    [-1.35, 0.72],
+  ];
+  const fuselage = setSh(new THREE.Mesh(extrudeSideProfile(fuseProfile, 1.72, 0.16, 0.16), paintMat));
+  heliGroup.add(fuselage);
+
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.95, 20, 16), glassMat);
+  canopy.scale.set(0.92, 0.68, 1.38);
+  canopy.position.set(0, 1.48, 1.18);
+  heliGroup.add(canopy);
+
+  const tailBoom = setSh(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.34, 4.1, 14), paintMat));
+  tailBoom.rotation.x = Math.PI * 0.5;
+  tailBoom.position.set(0, 1.42, -3.15);
+  heliGroup.add(tailBoom);
+
+  const fin = setSh(new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.18, 0.64), paintMat));
+  fin.position.set(0, 1.85, -5.05);
+  fin.rotation.x = -0.22;
+  heliGroup.add(fin);
+
+  const hStab = setSh(new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.06, 0.36), trimMat));
+  hStab.position.set(0, 1.44, -4.45);
+  heliGroup.add(hStab);
+
+  for (const side of [-1, 1]) {
+    const skid = setSh(new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 3.6, 10), trimMat));
+    skid.rotation.x = Math.PI * 0.5;
+    skid.position.set(side * 1.06, 0.08, 0.15);
+    heliGroup.add(skid);
+
+    for (const sz of [-0.75, 1.05]) {
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.85, 8), chromeMat);
+      strut.position.set(side * 0.85, 0.44, sz);
+      strut.rotation.z = side * 0.35;
+      heliGroup.add(strut);
     }
   }
 
-  const hubGeo = new THREE.CylinderGeometry(radius * 0.17, radius * 0.19, width * 0.45, 14);
-  hubGeo.rotateZ(Math.PI * 0.5);
-  const hub = new THREE.Mesh(hubGeo, rimMat);
-  hub.position.x = sideSign * (hw * 0.28);
-  spinGroup.add(hub);
+  const turbine = setSh(new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 1.55, 14), trimMat));
+  turbine.rotation.x = Math.PI * 0.5;
+  turbine.position.set(0, 2.28, -0.35);
+  heliGroup.add(turbine);
 
-  const nutGeo = new THREE.CylinderGeometry(radius * 0.08, radius * 0.08, width * 0.55, 6);
-  nutGeo.rotateZ(Math.PI * 0.5);
-  const nut = new THREE.Mesh(nutGeo, sharedChromeMat!);
-  nut.position.x = sideSign * (hw * 0.34);
-  spinGroup.add(nut);
+  const searchLight = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.24, 12), headlightMat);
+  searchLight.rotation.x = Math.PI * 0.4;
+  searchLight.position.set(0, 0.78, 2.22);
+  heliGroup.add(searchLight);
 
-  const discGeo = new THREE.CylinderGeometry(rimR * 0.78, rimR * 0.78, 0.04, 20);
-  discGeo.rotateZ(Math.PI * 0.5);
-  const disc = new THREE.Mesh(discGeo, sharedBrakeDiscMat!);
-  disc.position.x = -sideSign * 0.02;
-  spinGroup.add(disc);
+  if (isPolice && sirenRedMat && sirenBlueMat) {
+    heliGroup.add(buildPoliceLightbar(0.7, 1.55, 0.75, trimMat, sirenRedMat, sirenBlueMat));
+  }
 
-  const caliperGroup = new THREE.Group();
-  const caliperMat = new THREE.MeshStandardMaterial({
-    color: caliperColorHex,
-    roughness: 0.22,
-    metalness: 0.55,
-  });
-  const caliper = new THREE.Mesh(
-    new THREE.TorusGeometry(rimR * 0.64, radius * 0.11, 8, 12, Math.PI * 0.42),
-    caliperMat
-  );
-  caliper.rotation.y = Math.PI * 0.5;
-  caliper.rotation.z = -Math.PI * 0.21;
-  caliper.position.set(sideSign * 0.03, 0.02, 0);
-  caliperGroup.add(caliper);
+  const mainRotor = new THREE.Group();
+  mainRotor.position.set(0, 2.68, 0.1);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.52, 12), chromeMat);
+  mast.position.y = -0.22;
+  const rotorHub = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.12, 14), trimMat);
+  mainRotor.add(mast, rotorHub);
+  for (let i = 0; i < 4; i++) {
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.025, 4.4), trimMat);
+    blade.rotation.y = (i * Math.PI) / 2;
+    mainRotor.add(blade);
+  }
+  heliGroup.add(mainRotor);
 
-  return { spinGroup, caliperGroup };
+  const tailRotor = new THREE.Group();
+  tailRotor.position.set(0.14, 2.15, -5.08);
+  for (let i = 0; i < 2; i++) {
+    const tBlade = new THREE.Mesh(new THREE.BoxGeometry(0.025, 1.15, 0.09), trimMat);
+    tBlade.rotation.x = (i * Math.PI) / 2;
+    tailRotor.add(tBlade);
+  }
+  heliGroup.add(tailRotor);
+
+  return { heliGroup, mainRotor, tailRotor };
 }
-
-function addCockpitInterior(
-  bodyGroup: THREE.Group,
-  seatZ: number,
-  floorY: number,
-  cabinW: number,
-  accentHex: number,
-  seatScale = 1.0
-) { … }
-
-function addMidEngineBay(
-  bodyGroup: THREE.Group,
-  zCenter: number,
-  yBase: number,
-  plenumColorHex: number,
-  carbonMat: THREE.Material
-) { … }
-
-function addMirrorsAndPlate(
-  bodyGroup: THREE.Group,
-  mirrorX: number,
-  mirrorY: number,
-  mirrorZ: number,
-  plateY: number,
-  plateZ: number,
-  paintMat: THREE.Material,
-  carbonMat: THREE.Material,
-  licensePlateMap: THREE.Texture
-) { … }
-
-function addWheelArchFlares(
-  bodyGroup: THREE.Group,
-  trackX: number,
-  axleFrontZ: number,
-  axleRearZ: number,
-  wheelR: number,
-  flareMat: THREE.Material
-) { … }
 
 export function createVehicleRig(
   brand: VehicleBrand,
   colorHex: number,
-  textures: ProceduralTextureSet,
+  textures: VehicleTextureBag,
   castShadow = true
 ): VehicleRig { … }
 ```
 ## Not included
-- omitted (budget): 17 files — see `[omitted]` in Structure
+- omitted (budget): 14 files — see `[omitted]` in Structure
+- too large: src/game/gameEngine.ts (154 KB)

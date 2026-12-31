@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2026-12-31 16:14 · 17 files · ~8,622 tokens_
+_llm_extractor v3.0 · 2026-12-31 17:20 · 18 files · ~8,481 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 13, tsx 7, json 4, js 2, bash 1, md 1, html 1, yaml 1, css 1
+**Files:** ts 25, tsx 8, py 7, json 4, js 4, md 3, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript, @types/express
 
@@ -14,56 +14,46 @@ _llm_extractor v3.0 · 2026-12-31 16:14 · 17 files · ~8,622 tokens_
 GTA-ouail/
   .github/workflows/
     ai-context-map.yml
-  scripts/
-    download-assets.mjs [sig]
-    download-characters.mjs [sig]
+  public/draco/ (1 files omitted)
+  scripts/ (2 files omitted)
   src/
     components/
+      CityMap.tsx [sig]
       GameHud.tsx [sig]
       GraphicsDrawer.tsx [sig]
       MinimapRadar.tsx [sig]
       StatusModal.tsx [sig]
       TitleScreen.tsx [sig]
     game/
-      types.ts
+      oujda/
+        polygonColliders.ts [sig]
+        oujda.test.ts [omitted]
+        oujdaCity.ts [omitted]
+        oujdaWorld.ts [omitted]
+        roadGraph.ts [omitted]
       vehicleModels.ts [sig]
-      … +10 files omitted
+      … +18 files omitted
     App.tsx [sig]
     index.css
     main.tsx
-  .env.example
-  AGENTS.md
+  tools/
+    characters/ (1 files omitted)
+    oujda/
+      build.sh
+      compress.mjs
+      fetch_overture.py [sig]
+      build_city.py [omitted]
+      build_layout.py [omitted]
+      build_props.py [omitted]
+      facades.py [omitted]
+    vehicles/ (1 files omitted)
+    README.md
   index.html
   vite.config.ts [sig]
-  metadata.json [omitted]
-  package.json [omitted]
-  tsconfig.json [omitted]
-  vercel.json [omitted]
+  … +7 files omitted
 ```
 
 ## Files
-
-### .env.example
-```bash
-GEMINI_API_KEY="***"
-
-APP_URL="MY_APP_URL"
-```
-
-### AGENTS.md
-```md
-<!-- >>> AI_CONTEXT_MAP_RULE >>> -->
-# Gta-main — Navigation & Context Rule
-
-A lightweight, auto-updated map of this repository is maintained at `.context/PROJECT_MAP.md` (stack overview, API endpoints, frontend routes, data models, directory tree, and function signatures).
-
-## Mandatory Workflow
-1. **Read the map first:** Before running broad searches (`grep`, `find_by_name`, or listing directories) to locate files, endpoints, or symbols, read `.context/PROJECT_MAP.md`.
-2. **Surgical file reads:** Use the map to identify the exact target files, then open ONLY those files. Do not read unrelated files.
-3. **Trust disk over map:** `.context/PROJECT_MAP.md` refreshes automatically before commits (and in CI if enabled). If a file was modified during the current session, always trust the actual file on disk.
-4. **Stay lean:** Do not regenerate full codebase dumps or commit secrets/credentials. Only update `.context/PROJECT_MAP.md` manually if major files/endpoints were added and no hook/CI ran.
-<!-- <<< AI_CONTEXT_MAP_RULE <<< -->
-```
 
 ### index.html
 ```html
@@ -157,63 +147,6 @@ jobs:
           fi
 ```
 
-### scripts/download-assets.mjs · signatures only
-```js
-import fs from 'node:fs';
-import path from 'node:path';
-
-const ASSETS = [
-  {
-    dest: 'public/models/vehicles/ferrari.glb',
-    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/ferrari.glb',
-    note: 'Studio-grade Ferrari 458 Italia GLB (interior, brake calipers, multi-spoke rims, glass)',
-  },
-  {
-    dest: 'public/models/characters/protagonist.glb',
-    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb',
-    note: 'Rigged tactical character with Idle, Walk, Run animations (re-shaded dark obsidian)',
-  },
-  {
-    dest: 'public/models/characters/civilian.glb',
-    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Michelle.glb',
-    note: 'Realistic modern streetwear human character (auto-retargeted Walk/Run)',
-  },
-];
-
-async function downloadGlb(url, destRel) { … }
-
-async function main() { … }
-
-main().catch((err) => { … });
-```
-
-### scripts/download-characters.mjs · signatures only
-```js
-import fs from 'node:fs';
-import path from 'node:path';
-
-const OUT_DIR = path.resolve(process.cwd(), 'public/models/characters');
-
-const MODELS = [
-  {
-    file: 'protagonist.glb',
-    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb',
-    note: 'Realistic rigged tactical human with Idle, Walk, Run clips',
-  },
-  {
-    file: 'civilian.glb',
-    url: 'https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Michelle.glb',
-    note: 'Realistic rigged civilian character (borrows Walk/Run clips automatically)',
-  },
-];
-
-async function downloadFile(url, dest) { … }
-
-async function main() { … }
-
-main().catch((err) => { … });
-```
-
 ### src/App.tsx · signatures only
 ```tsx
 import { useEffect, useRef, useState } from 'react';
@@ -277,6 +210,8 @@ const INITIAL_HUD: HudSnapshot = {
   playerZ: 28,
   playerHeading: Math.PI,
   blips: [],
+  cityProgress: 0,
+  gps: null,
   stats: {
     topSpeedKmh: 0,
     distanceKm: 0,
@@ -337,6 +272,32 @@ import App from './App.tsx';
 import './index.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
+```
+
+### src/components/CityMap.tsx · signatures only
+```tsx
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { HudSnapshot } from '../game/types';
+import { MAP_BOUNDS, MapView, drawMap, drawRoute, routeColor } from '../game/mapDraw';
+import { oujda } from '../game/oujda/oujdaWorld';
+import { DISTRICTS } from '../game/worldData';
+
+interface CityMapProps {
+  hud: HudSnapshot;
+  onSetWaypoint: (p: { x: number; z: number } | null) => void;
+}
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+
+export function CityMap({ hud, onSetWaypoint }: CityMapProps) { … }
+        {hud.gps?.custom && (
+          <button type="button" onClick={() => onSetWaypoint(null)} className="px-3 py-1.5 border border-white/20 font-semibold hover:bg-white/10 cursor-pointer">
+            Clear destination
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 ```
 
 ### src/components/GameHud.tsx · signatures only
@@ -436,20 +397,20 @@ export function GraphicsDrawer({
 ```tsx
 import { useEffect, useRef } from 'react';
 import { HudSnapshot } from '../game/types';
+import { MAP_BOUNDS, baseMap, drawRoute, routeColor } from '../game/mapDraw';
 
 interface MinimapRadarProps {
   hud: HudSnapshot;
   onOpenMap: () => void;
 }
 
-const NS_ROADS = [-352, -264, -88, 0, 88, 176, 264];
-const EW_ROADS = [-176, -88, 0, 88, 176, 264];
-
 export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) { … }
 ```
 
 ### src/components/StatusModal.tsx · signatures only
 ```tsx
+import { CityMap } from './CityMap';
+import { oujda } from '../game/oujda/oujdaWorld';
 import { useEffect, useState } from 'react';
 import { Car, Compass, Keyboard } from 'lucide-react';
 import { DELIVERABLE_VEHICLES, DISTRICTS, MISSIONS } from '../game/worldData';
@@ -462,6 +423,7 @@ interface StatusModalProps {
   onRespawn: () => void;
   onReturnTitle: () => void;
   onTeleport: (districtId: string) => void;
+  onSetWaypoint: (p: { x: number; z: number } | null) => void;
   onStartMission: (missionIdx: number) => void;
   onSelectTimeOfDay: (tod: TimeOfDay) => void;
   onDeliverVehicle: (specId: string) => void;
@@ -481,6 +443,7 @@ export function StatusModal({
   onRespawn,
   onReturnTitle,
   onTeleport,
+  onSetWaypoint,
   onStartMission,
   onSelectTimeOfDay,
   onDeliverVehicle,
@@ -489,11 +452,13 @@ export function StatusModal({
 
 ### src/components/TitleScreen.tsx · signatures only
 ```tsx
+import { useState } from 'react';
 import { TimeOfDay } from '../game/types';
 
 interface TitleScreenProps {
   timeOfDay: TimeOfDay;
-  onStart: () => void;
+  cityProgress: number;
+  onStart: (where: 'oujda' | 'solaris') => void;
   onSelectTimeOfDay: (tod: TimeOfDay) => void;
 }
 
@@ -504,278 +469,18 @@ const TIME_PRESETS: { id: TimeOfDay; label: string }[] = [
   { id: 'night', label: 'Midnight' },
 ];
 
-export function TitleScreen({ timeOfDay, onStart, onSelectTimeOfDay }: TitleScreenProps) { … }
-```
-
-### src/game/types.ts
-```ts
-export type GameState = 'title' | 'playing' | 'paused' | 'gameover';
-
-export type TimeOfDay = 'golden' | 'noon' | 'sunset' | 'night';
-
-export type WeaponId = 'unarmed' | 'pistol' | 'carbine' | 'shotgun';
-
-export type VehicleKind =
-  | 'hypercar'
-  | 'muscle'
-  | 'suv'
-  | 'sedan'
-  | 'taxi'
-  | 'police'
-  | 'swat'
-  | 'helicopter';
-
-export type VehicleBrand =
-  | 'lamborghini'
-  | 'ferrari'
-  | 'porsche'
-  | 'g63'
-  | 'bugatti'
-  | 'charger_police'
-  | 'swat_suv'
-  | 'petit_taxi'
-  | 'sedan'
-  | 'h160_heli'
-  | 'police_heli';
-
-export type LocomotionState =
-  | 'idle'
-  | 'walk'
-  | 'jog'
-  | 'sprint'
-  | 'crouch'
-  | 'crouch_walk'
-  | 'slide'
-  | 'vault'
-  | 'jump'
-  | 'fall'
-  | 'land'
-  | 'roll'
-  | 'swim'
-  | 'melee'
-  | 'knockdown'
-  | 'driving';
-
-export interface GraphicsSettings {
-  bloom: boolean;
-  volumetricLight: boolean;
-  interiorMapping: boolean;
-  planarReflections: boolean;
-  wetRoad: boolean;
-  dof: boolean;
-  motionBlur: boolean;
-  exposure: number;
-}
-
-export interface Vec2 {
-  x: number;
-  z: number;
-}
-
-export interface AABBCollider {
-  id: string;
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  maxY: number;
-  kind: 'building' | 'prop' | 'wall' | 'water_edge';
-}
-
-export interface BuildingSpec {
-  id: string;
-  x: number;
-  z: number;
-  w: number;
-  d: number;
-  h: number;
-  style: 'skyscraper' | 'artdeco' | 'residential' | 'warehouse' | 'landmark' | 'tower';
-  colorHex: number;
-  accentHex: number;
-  district: string;
-}
-
-export interface StuntRampSpec {
-  id: string;
-  x: number;
-  z: number;
-  width: number;
-  length: number;
-  height: number;
-  heading: number;
-  name: string;
-}
-
-export interface CustomsGarageSpec {
-  id: string;
-  name: string;
-  x: number;
-  z: number;
-  heading: number;
-}
-
-export interface VehicleSpawnSpec {
-  id: string;
-  name: string;
-  kind: VehicleKind;
-  brand: VehicleBrand;
-  x: number;
-  z: number;
-  heading: number;
-  colorHex: number;
-  maxSpeed: number;
-  accel: number;
-  handling: number;
-}
-
-export interface DistrictInfo {
-  id: string;
-  name: string;
-  subtitle: string;
-  spawnX: number;
-  spawnZ: number;
-  spawnHeading: number;
-}
-
-export interface MissionDef {
-  id: string;
-  title: string;
-  objective: string;
-  type: 'race' | 'heist' | 'stunt' | 'recon';
-  checkpoints: { x: number; y: number; z: number; radius: number }[];
-  reward: number;
-  wantedOnStart: number;
-}
-
-export interface MinimapBlip {
-  x: number;
-  z: number;
-  kind:
-    | 'vehicle'
-    | 'police'
-    | 'police_heli'
-    | 'swat'
-    | 'mission'
-    | 'helicopter'
-    | 'ped'
-    | 'ramp'
-    | 'customs'
-    | 'roadblock';
-  heading?: number;
-  visionCone?: boolean;
-}
-
-export interface DeliverableVehicleSpec {
-  id: string;
-  name: string;
-  brand: VehicleBrand;
-  kind: VehicleKind;
-  price: number;
-  colorHex: number;
-  maxSpeed: number;
-  accel: number;
-  handling: number;
-  tag: string;
-}
-
-export interface HudSnapshot {
-  gameState: GameState;
-  timeOfDay: TimeOfDay;
-  clockText: string;
-  district: string;
-  health: number;
-  maxHealth: number;
-  armor: number;
-  stamina: number;
-  cash: number;
-  wantedStars: number;
-  wantedFlashing: boolean;
-  wantedCooldownRatio: number;
-  policeEvading: boolean;
-  policeDispatchText: string | null;
-  bustedProgress: number;
-  weapon: WeaponId;
-  ammo: number;
-  maxAmmo: number;
-  crouching: boolean;
-  locomotion: LocomotionState;
-  inVehicle: boolean;
-  vehicleName: string;
-  vehicleKind: VehicleKind | null;
-  speedKmh: number;
-  rpmRatio: number;
-  altitudeM: number;
-  gear: string;
-  nitroRatio: number;
-  vehicleHealth: number;
-  sirenActive: boolean;
-  headlightsHigh: boolean;
-  interactPrompt: string | null;
-  customsPrompt: string | null;
-  missionTitle: string | null;
-  missionObjective: string | null;
-  missionDistanceM: number | null;
-  bannerText: string | null;
-  bannerSubtext: string | null;
-  bannerTone: 'gold' | 'red' | 'cyan';
-  muted: boolean;
-  radioStation: string;
-  cameraMode: 'chase' | 'cinematic' | 'hood';
-  mouseAimLocked: boolean;
-  mouseSensitivity: number;
-  aimTargetZone: 'none' | 'body' | 'head';
-  aimTargetHp: number | null;
-  hitFeedback: { zone: 'body' | 'head'; damage: number; seq: number } | null;
-  graphics: GraphicsSettings;
-  playerX: number;
-  playerZ: number;
-  playerHeading: number;
-  blips: MinimapBlip[];
-  stats: {
-    topSpeedKmh: number;
-    distanceKm: number;
-    missionsCleared: number;
-    bestStuntM: number;
-    maxWanted: number;
-  };
-}
-
-export interface HumanoidPose {
-  pelvisX?: number;
-  pelvisY: number;
-  pelvisPitch: number;
-  pelvisRoll: number;
-  pelvisYaw: number;
-  spinePitch: number;
-  spineRoll?: number;
-  spineYaw: number;
-  headYaw: number;
-  headPitch: number;
-  leftHipX: number;
-  leftHipZ: number;
-  leftKneeX: number;
-  leftAnkleX: number;
-  rightHipX: number;
-  rightHipZ: number;
-  rightKneeX: number;
-  rightAnkleX: number;
-  leftShoulderX: number;
-  leftShoulderZ: number;
-  leftElbowX: number;
-  rightShoulderX: number;
-  rightShoulderZ: number;
-  rightElbowX: number;
-  bodyScaleX: number;
-  bodyScaleY: number;
-}
+export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDay }: TitleScreenProps) { … }
 ```
 
 ### src/game/vehicleModels.ts · signatures only
 ```ts
 import * as THREE from 'three';
-import { VehicleBrand } from './types';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { VehicleBrand, VehicleKind } from './types';
 import { instantiateVehicleGlb } from './glbAssets';
 
+export interface LampHandle { emissiveIntensity: number }
 export interface VehicleRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -783,61 +488,84 @@ export interface VehicleRig {
   passengerSeat: THREE.Group;
   driverDoorPivot?: THREE.Group;
   wheels: THREE.Object3D[];
-  frontSteerPivots: THREE.Group[];
+  frontSteerPivots: THREE.Object3D[];
   mainRotor?: THREE.Object3D;
   tailRotor?: THREE.Object3D;
   paintMat: THREE.MeshPhysicalMaterial;
-  headlightMat: THREE.MeshStandardMaterial;
-  brakeLightMat: THREE.MeshStandardMaterial;
-  reverseLightMat: THREE.MeshStandardMaterial;
-  blinkerLeftMat?: THREE.MeshStandardMaterial;
-  blinkerRightMat?: THREE.MeshStandardMaterial;
-  sirenRedMat?: THREE.MeshStandardMaterial;
-  sirenBlueMat?: THREE.MeshStandardMaterial;
+  headlightMat: LampHandle;
+  brakeLightMat: LampHandle;
+  reverseLightMat: LampHandle;
+  blinkerLeftMat?: LampHandle;
+  blinkerRightMat?: LampHandle;
+  sirenRedMat?: LampHandle;
+  sirenBlueMat?: LampHandle;
   headlightBeams: THREE.Mesh[];
   contactShadow: THREE.Mesh;
   setDoorOpen: (openRatio: number) => void;
+  dispose: () => void;
+}
+interface VehicleTextureBag { contactShadowMap: THREE.Texture }
+
+export interface VehicleSpec {
+  name: string; kind: VehicleKind;
+  halfW: number; halfL: number; wheel: number;
+  seat: [number, number, number];
+  mass: number; maxSpeed: number; accel: number; handling: number;
+  colors: number[];
+}
+const CIVIL = [0xe9ebee, 0xd7dade, 0xa9adb3, 0x6f757d, 0x2c3036, 0x15171b, 0x7a1420, 0x24406e, 0x5f7f9c, 0x8a7a62, 0x3f5a48, 0xc9bda6];
+const V = (name: string, kind: VehicleKind, W: number, L: number, wheel: number, seat: [number, number, number], mass: number, maxSpeed: number, accel: number, handling: number, colors = CIVIL): VehicleSpec => ( … );
+export const VEHICLE_SPECS: Record<VehicleBrand, VehicleSpec> = {
+  petit_taxi: V('Petit Taxi Oujda', 'taxi', 1.66, 3.8, 0.285, [0.34, 0.5, 0.1], 1050, 46, 20, 3.3, [0xb8141c]),
+  grand_taxi: V('Grand Taxi 240', 'taxi', 1.79, 4.72, 0.325, [0.38, 0.5, 0.08], 1500, 47, 16, 2.7, [0xe9e4d4, 0xf0eee6, 0xd9cfae]),
+  sedan: V('Berline', 'sedan', 1.8, 4.55, 0.32, [0.38, 0.48, 0.05], 1450, 55, 22, 2.9),
+  hatch: V('Citadine', 'sedan', 1.74, 3.95, 0.3, [0.36, 0.5, 0.08], 1120, 50, 21, 3.2),
+  g63: V('G63', 'suv', 1.92, 4.6, 0.4, [0.42, 0.82, 0.3], 2500, 56, 24, 2.6, [0x15171b, 0x2c3036, 0xe9ebee, 0x3f5a48, 0x6f757d]),
+  pickup: V('Pickup 4x4', 'pickup', 1.88, 5.2, 0.39, [0.4, 0.78, 0.28], 2050, 50, 20, 2.6, [0xe9ebee, 0xa9adb3, 0x7a1420, 0x24406e, 0x2c3036]),
+  van: V('Fourgonnette', 'van', 1.92, 4.95, 0.335, [0.42, 0.84, 0.98], 1900, 44, 15, 2.4, [0xf2f3f4, 0xe4e6e8, 0x3d5f8f, 0xc9bda6]),
+  minibus: V('Transport Rural', 'van', 2.02, 5.9, 0.35, [0.46, 0.9, 1.42], 2700, 42, 13, 2.1, [0xf2f3f4, 0xe9ebee, 0x9fb7cc]),
+  bus: V('Toubis Oujda', 'bus', 2.5, 11.6, 0.48, [0.7, 1.14, 4.55], 11000, 32, 9, 1.5, [0x1f6f4a, 0x23508f, 0xa82024]),
+  truck: V('Camion', 'truck', 2.1, 6.6, 0.42, [0.52, 1.22, 2.3], 6200, 34, 10, 1.8, [0x2f6f9f, 0xa03a24, 0xd9a514, 0x3f6a48]),
+  scooter: V('Mobylette', 'moto', 0.72, 1.85, 0.24, [0, 0.62, -0.28], 140, 30, 15, 3.9, [0xa01818, 0x1d4f8f, 0x1c1d20, 0xdadada]),
+  triporteur: V('Triporteur', 'moto', 1.28, 3.0, 0.28, [0, 0.66, 0.12], 520, 21, 9, 2.6, [0x1d5fa8, 0xa8201c, 0x2f7a3c]),
+  porsche: V('Porsche 911 GT3 RS', 'hypercar', 1.88, 4.52, 0.345, [0.36, 0.28, -0.06], 1450, 66, 29, 3.35, [0xdce3eb, 0xf2c21a, 0x2f7a3c]),
+  lamborghini: V('Lamborghini Revuelto', 'hypercar', 2.03, 4.8, 0.345, [0.4, 0.2, 0], 1700, 72, 32, 3.05, [0xf08a10, 0x7fae1c, 0xf2f3f4]),
+  bugatti: V('Bugatti Chiron', 'hypercar', 2.04, 4.56, 0.36, [0.38, 0.24, 0], 1950, 78, 35, 3.0, [0x0e54c4]),
+  ferrari: V('Ferrari 458', 'hypercar', 1.94, 4.53, 0.34, [0.38, 0.24, -0.1], 1550, 71, 31, 3.15, [0xd9141e]),
+  charger_police: V('Sûreté Nationale', 'police', 1.9, 4.9, 0.36, [0.4, 0.5, 0.05], 1950, 62, 28, 2.85, [0xf2f4f6]),
+  swat_suv: V('Unité Spéciale', 'swat', 2.24, 5.7, 0.5, [0.48, 1.16, 0.42], 4200, 58, 26, 2.6, [0x141a24]),
+  h160_heli: V('Airbus H160', 'helicopter', 2.8, 7, 0, [0.42, 1.0, 0.95], 3200, 62, 20, 2.35, [0x121c2e]),
+  police_heli: V('Air One', 'helicopter', 2.8, 7, 0, [0.42, 1.0, 0.95], 3200, 65, 24, 2.5, [0x0f172a]),
+};
+const FILE: Partial<Record<VehicleBrand, string>> = { g63: 'suv' };
+
+const LAMPS = ['headlight', 'brake', 'reverse', 'blinker_l', 'blinker_r', 'siren_red', 'siren_blue', 'sign'];
+type Part = 'paint' | 'glass' | 'solid' | 'lamp';
+interface Baked { body: Partial<Record<Part, THREE.BufferGeometry>>; wheels: { geo: THREE.BufferGeometry; x: number; y: number; z: number; front: boolean }[]; door?: { parts: Partial<Record<Part, THREE.BufferGeometry>>; x: number; z: number }; hole?: THREE.BufferGeometry }
+
+class Soup {
+  p: number[] = []; n: number[] = []; c: number[] = []; k: number[] = []; i: number[] = [];
+  add(m: THREE.Mesh, name: string, lampSide: boolean) { … }
+  build(dx = 0, dy = 0, dz = 0) { … }
+  box() { … }
+}
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const cache = new Map<string, Promise<Baked>>();
+function loadBaked(file: string): Promise<Baked> { … }
+export const preloadVehicles = (brands: VehicleBrand[]) => Promise.allSettled(brands.filter((b) => VEHICLE_SPECS[b].kind !== 'helicopter' && b !== 'ferrari').map((b) => loadBaked(FILE[b] ?? b)));
+
+export async function loadParkedModels(): Promise<Map<string, { … }>> {
+  const { scene } = await loader.loadAsync('/models/vehicles/parked.glb'); scene.updateMatrixWorld(true);
+  const out = new Map<string, { paint: THREE.BufferGeometry; rest: THREE.BufferGeometry }>();
+  scene.traverse((o) => { … });
+  return out;
 }
 
-interface VehicleTextureBag {
-  contactShadowMap: THREE.Texture;
-}
-
-type Archetype = 'supercar' | 'muscle' | 'police_car' | 'suv' | 'swat' | 'taxi' | 'heli';
-
-interface ArchetypeConfig {
-  archetype: Archetype;
-  length: number;
-  width: number;
-  wheelRadius: number;
-  wheelWidth: number;
-  wheelBaseHalf: number;
-  trackHalf: number;
-  useFerrariGlb: boolean;
-  glbScaleX: number;
-  glbScaleY: number;
-  seatY: number;
-  seatZ: number;
-  seatX: number;
-  doorHingeZ: number;
-  doorLength: number;
-  doorHeight: number;
-  doorBottomY: number;
-  doorWindowH: number;
-}
-
-let sharedWheelGeos: {
-  spoke: THREE.BoxGeometry;
-  hub: THREE.CylinderGeometry;
-  disc: THREE.CylinderGeometry;
-  caliper: THREE.BoxGeometry;
-  beamCone: THREE.ConeGeometry;
-  shadowPlane: THREE.PlaneGeometry;
-} | null = null;
-
-function getSharedWheelGeos() { … }
-
-function resolveArchetype(brand: VehicleBrand): ArchetypeConfig { … }
+let shared: { solid: THREE.MeshStandardMaterial; glass: THREE.MeshPhysicalMaterial; beam: THREE.MeshBasicMaterial; cone: THREE.BufferGeometry; plane: THREE.BufferGeometry } | null = null;
+function beamTexture() { … }
+function sharedKit() { … }
+export const setHeadlightBeams = (k: number) => { … };
+function lampMaterial() { … }
 
 function extrudeSideProfile(
   pts: [number, number][],
@@ -846,82 +574,6 @@ function extrudeSideProfile(
   bevelThickness = 0.08
 ): THREE.ExtrudeGeometry { … }
 
-function createDriverDoorAssembly(
-  cfg: ArchetypeConfig,
-  paintMat: THREE.MeshPhysicalMaterial,
-  glassMat: THREE.MeshPhysicalMaterial,
-  trimMat: THREE.MeshStandardMaterial,
-  chromeMat: THREE.MeshStandardMaterial,
-  castShadow: boolean
-): THREE.Group { … }
-
-function createSculptedWheel(
-  radius: number,
-  width: number,
-  side: -1 | 1,
-  isFront: boolean,
-  rubberMat: THREE.Material,
-  alloyMat: THREE.Material,
-  darkMetalMat: THREE.Material,
-  caliperMat: THREE.Material,
-  castShadow: boolean
-): { steerPivot: THREE.Group; spinGroup: THREE.Group } {
-  const g = getSharedWheelGeos();
-  const steerPivot = new THREE.Group();
-  const spinGroup = new THREE.Group();
-  steerPivot.add(spinGroup);
-
-  const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 24);
-  tireGeo.rotateZ(Math.PI * 0.5);
-  const tire = new THREE.Mesh(tireGeo, rubberMat);
-  tire.castShadow = castShadow;
-  tire.receiveShadow = true;
-  spinGroup.add(tire);
-
-  const rimRadius = radius * 0.68;
-  const barrelGeo = new THREE.CylinderGeometry(rimRadius, rimRadius, width * 0.88, 20);
-  barrelGeo.rotateZ(Math.PI * 0.5);
-  const barrel = new THREE.Mesh(barrelGeo, darkMetalMat);
-  spinGroup.add(barrel);
-
-  const lipGeo = new THREE.TorusGeometry(rimRadius * 0.96, 0.024, 8, 22);
-  lipGeo.rotateY(Math.PI * 0.5);
-  const lip = new THREE.Mesh(lipGeo, alloyMat);
-  lip.position.x = side * (width * 0.43);
-  spinGroup.add(lip);
-
-  const spokeScale = radius / 0.37;
-  for (let i = 0; i < 5; i++) {
-    const ang = (i / 5) * Math.PI * 2;
-    const spoke = new THREE.Mesh(g.spoke, alloyMat);
-    spoke.scale.set(1, spokeScale, 1);
-    spoke.position.set(
-      side * (width * 0.38),
-      Math.cos(ang) * rimRadius * 0.48,
-      Math.sin(ang) * rimRadius * 0.48
-    );
-    spoke.rotation.x = ang;
-    spinGroup.add(spoke);
-  }
-
-  const hub = new THREE.Mesh(g.hub, alloyMat);
-  hub.rotation.z = Math.PI * 0.5;
-  hub.position.x = side * (width * 0.41);
-  spinGroup.add(hub);
-
-  const disc = new THREE.Mesh(g.disc, alloyMat);
-  disc.scale.setScalar(spokeScale);
-  disc.rotation.z = Math.PI * 0.5;
-  disc.position.x = side * (width * 0.2);
-  spinGroup.add(disc);
-
-  const caliper = new THREE.Mesh(g.caliper, caliperMat);
-  caliper.position.set(side * (width * 0.22), 0.02, isFront ? -radius * 0.36 : radius * 0.36);
-  steerPivot.add(caliper);
-
-  return { steerPivot, spinGroup };
-}
-
 function buildPoliceLightbar(
   yTop: number,
   zPos: number,
@@ -929,20 +581,6 @@ function buildPoliceLightbar(
   darkTrimMat: THREE.Material,
   sirenRedMat: THREE.MeshStandardMaterial,
   sirenBlueMat: THREE.MeshStandardMaterial
-): THREE.Group { … }
-
-function buildSculptedGroundCar(
-  cfg: ArchetypeConfig,
-  paintMat: THREE.MeshPhysicalMaterial,
-  glassMat: THREE.MeshPhysicalMaterial,
-  trimMat: THREE.MeshStandardMaterial,
-  chromeMat: THREE.MeshStandardMaterial,
-  headlightMat: THREE.MeshStandardMaterial,
-  brakeLightMat: THREE.MeshStandardMaterial,
-  reverseLightMat: THREE.MeshStandardMaterial,
-  blinkerLeftMat: THREE.MeshStandardMaterial,
-  blinkerRightMat: THREE.MeshStandardMaterial,
-  castShadow: boolean
 ): THREE.Group { … }
 
 function buildSculptedHelicopter(
@@ -1047,13 +685,106 @@ function buildSculptedHelicopter(
   return { heliGroup, mainRotor, tailRotor };
 }
 
-export function createVehicleRig(
-  brand: VehicleBrand,
-  colorHex: number,
-  textures: VehicleTextureBag,
-  castShadow = true
-): VehicleRig { … }
+export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures: VehicleTextureBag, castShadow = true): VehicleRig { … }
+```
+
+### src/game/oujda/polygonColliders.ts · signatures only
+```ts
+const CELL = 24;
+const key = (i: number, j: number) => ( … ) * 8192 + (j + 4096);
+
+export interface PushResult { x: number; z: number; vx: number; vz: number; hit: boolean; normalX: number; normalZ: number; impact: number }
+
+export class PolygonColliders {
+  readonly polys: { h: number; p: Float32Array; x0: number; z0: number; x1: number; z1: number }[] = [];
+  private grid = new Map<number, number[]>();
+
+  add(src: number[]) { … }
+  near(x: number, z: number): number[] { … }
+
+  private static inside(p: Float32Array, x: number, z: number) { … }
+  heightAt(x: number, z: number): number { … }
+
+  push(x: number, z: number, r: number, y: number, vx: number, vz: number, out: PushResult): PushResult { … }
+
+  raycast(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number { … }
+}
+```
+
+### tools/README.md
+```md
+# Asset pipelines
+
+The game ships the finished files in `public/`; these scripts are only needed to rebuild them.
+They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `pyarrow`, `requests`, `Pillow`, plus Node with `@gltf-transform/*`, `draco3dgltf` and `sharp`.
+
+| What | Script | Output |
+|---|---|---|
+| Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
+| Oujda: streets, blocks, landmarks, facades, Blender bake | `oujda/build.sh <python> <work dir> <node dir>` | `public/world/oujda/` |
+| People (19 characters, shared animation clips) | `characters/build_characters.py <makehuman data> <mocap dir> <out>` | `public/models/people/` |
+| Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
+
+`n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places.
+The bridge between Solaris and Oujda, the coast, shop signs and building facades are invented; street layout, street names, building footprints and landmark positions come from the map data.
+
+URL switches: `?autostart=1`, `?city=solaris`, `?quality=low|high`.
+
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts`
+```
+
+### tools/oujda/build.sh
+```bash
+#!/bin/sh
+set -e
+here=$(cd "$(dirname "$0")" && pwd); out="$here/../../public/world/oujda"; PY=$1; W=$2; N=$3; mkdir -p "$out"
+[ "$4" = fast ] || { "$PY" "$here/build_layout.py" "$W" "$out"; "$PY" "$here/facades.py" "$out"; }
+"$PY" "$here/build_city.py" "$W"; "$PY" "$here/build_props.py" "$W"
+cp "$here/compress.mjs" "$N/"
+for f in city detail props; do (cd "$N" && node compress.mjs "$W/${f}_raw.glb" "$W/$f.glb"); gzip -9 -c "$W/$f.glb" > "$out/$f.bin"; done
+"$PY" -c "import json,sys; c=json.load(open('$out/city.json')); c['solids']=json.load(open('$W/extra_colliders.json')); json.dump(c,open('$out/city.json','w'),separators=(',',':'),ensure_ascii=False)"
+```
+
+### tools/oujda/compress.mjs
+```js
+import { NodeIO } from '@gltf-transform/core';
+import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
+import { weld, quantize, reorder, meshopt } from '@gltf-transform/functions';
+import { MeshoptEncoder, MeshoptDecoder } from 'meshoptimizer';
+const [, , input, output] = process.argv;
+await MeshoptEncoder.ready; await MeshoptDecoder.ready;
+const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder, 'meshopt.decoder': MeshoptDecoder });
+const doc = await io.read(input);
+const opts = { encoder: MeshoptEncoder, level: 'high', quantizePosition: 14, quantizeNormal: 8, quantizeTexcoord: 16, quantizeColor: 8, quantizeWeight: 8, quantizationVolume: 'mesh' };
+await doc.transform(weld(), meshopt(opts));
+await io.write(output, doc);
+```
+
+### tools/oujda/fetch_overture.py · signatures only
+```py
+import requests,io,re,sys,json,concurrent.futures as cf
+import pyarrow.parquet as pq, pyarrow as pa, pyarrow.compute as pc
+B="https://overturemaps-us-west-2.s3.amazonaws.com/"; REL="release/2026-12-16.0/"
+S=requests.Session(); S.mount("https://",requests.adapters.HTTPAdapter(pool_maxsize=64,max_retries=4))
+class R(io.RawIOBase):
+    def __init__(s,k,size): s.k=k;s.n=size;s.p=0;s.cache={}
+    def readable(s):return True
+    def seekable(s):return True
+    def tell(s):return s.p
+    def seek(s,o,w=0):
+        ...
+    def read(s,n=-1):
+        ...
+    def readinto(s,b):
+        ...
+def ls(theme,typ):
+    ...
+def fetch(theme,typ,bb,cols=None):
+    ...
+if __name__=="__main__":
+    bb=[float(x) for x in sys.argv[3].split(",")]; t=fetch(sys.argv[1],sys.argv[2],bb)
+    print(t.num_rows); print(t.schema.names); pq.write_table(t,sys.argv[4])
 ```
 ## Not included
-- omitted (budget): 14 files — see `[omitted]` in Structure
-- too large: src/game/gameEngine.ts (154 KB)
+- omitted (budget): 38 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (951 KB), src/game/gameEngine.ts (174 KB)

@@ -15,3 +15,5 @@ coverage/
 *_context.md
 *.context.md
 # <<< AI_CONTEXT_MAP_IGNORE <<<
+
+__pycache__/

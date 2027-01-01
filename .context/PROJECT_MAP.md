@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2027-01-01 18:50 · 13 files · ~10,049 tokens_
+_llm_extractor v3.0 · 2027-01-01 21:26 · 13 files · ~10,593 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 35, py 14, tsx 11, js 7, md 4, json 4, bash 2, html 1, yaml 1, css 1
+**Files:** ts 41, py 14, tsx 11, js 7, md 4, json 4, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -26,7 +26,7 @@ GTA-ouail/
     game/
       oujda/ (7 files omitted)
       vehicleModels.ts [sig]
-      … +25 files omitted
+      … +31 files omitted
     App.tsx [sig]
     index.css
     main.tsx
@@ -202,6 +202,12 @@ const INITIAL_HUD: HudSnapshot = {
   muted: false,
   radioStation: 'Radio Off',
   cameraMode: 'chase',
+  reloading: false,
+  aiming: false,
+  aimHeld: false,
+  aimBlocked: false,
+  inCover: false,
+  canCover: false,
   mouseAimLocked: false,
   mouseSensitivity: 1.0,
   aimTargetZone: 'none',
@@ -295,6 +301,21 @@ canvas { touch-action: none; }
 .touch-stick[data-on='1'] { translate: -50% -50%; opacity: 1; }
 .touch-stick[data-run='1'] { border-color: #f59e0b; }
 .touch-stick > div { width: 46%; height: 46%; border-radius: 50%; background: rgba(255, 255, 255, 0.72); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); }
+.reticle { --s: 12px; position: absolute; left: 0; top: 0; }
+.reticle > * { position: absolute; background: currentColor; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55); transition: opacity 0.15s; }
+.reticle > i { width: 3px; height: 3px; left: -1.5px; top: -1.5px; border-radius: 50%; }
+.reticle > b { opacity: 0; }
+.reticle[data-full='1'] > b { opacity: 1; }
+.reticle > b:nth-of-type(1), .reticle > b:nth-of-type(2) { width: 2px; height: 8px; left: -1px; }
+.reticle > b:nth-of-type(3), .reticle > b:nth-of-type(4) { width: 8px; height: 2px; top: -1px; }
+.reticle > b:nth-of-type(1) { bottom: var(--s); } .reticle > b:nth-of-type(2) { top: var(--s); }
+.reticle > b:nth-of-type(3) { right: var(--s); } .reticle > b:nth-of-type(4) { left: var(--s); }
+.reticle[data-ring='1']::before { content: ''; position: absolute; width: calc(var(--s) * 2); height: calc(var(--s) * 2); left: calc(var(--s) * -1); top: calc(var(--s) * -1); border: 1.5px solid currentColor; border-radius: 50%; opacity: 0.55; }
+.reticle[data-ring='1'] > b { display: none; }
+.reticle-hit { position: absolute; width: 30px; height: 30px; left: -15px; top: -15px; fill: none; filter: drop-shadow(0 0 1px #000); animation: reticle-hit 0.3s ease-out both; }
+.reticle-blocked { position: absolute; width: 16px; height: 16px; left: -8px; top: -8px; }
+@keyframes reticle-hit { from { transform: scale(1.5); opacity: 1; } 60% { transform: scale(1); opacity: 1; } to { opacity: 0.2; } }
+@media (prefers-reduced-motion: reduce) { .reticle-hit { animation: none; } }
 .touch-btn {
   position: absolute; pointer-events: auto; touch-action: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
   border-radius: calc(var(--u) * 0.75); color: #fff; background: rgba(11, 14, 20, 0.5); border: 1.5px solid rgba(255, 255, 255, 0.4);
@@ -367,9 +388,9 @@ export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDa
 ### src/components/TouchControls.tsx · signatures only
 ```tsx
 import { memo, PointerEvent as ReactPointerEvent, ReactNode, useCallback, useEffect, useRef } from 'react';
-import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RotateCcw, Target, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RefreshCw, RotateCcw, ShieldHalf, Target, Zap } from 'lucide-react';
 
-export type TouchAction = 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim';
+export type TouchAction = 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim' | 'cover' | 'reload';
 
 interface TouchControlsProps {
   mode: 'foot' | 'car' | 'heli';
@@ -377,6 +398,9 @@ interface TouchControlsProps {
   crouching: boolean;
   police: boolean;
   canEnter: boolean;
+  cover: 'none' | 'near' | 'in';
+  aiming: boolean;
+  lowAmmo: boolean;
   onMove: (x: number, y: number) => void;
   onLook: (dx: number, dy: number) => void;
   onAction: (action: TouchAction, active?: boolean) => void;
@@ -386,7 +410,7 @@ interface TouchControlsProps {
 
 const HELD: TouchAction[] = ['attack', 'aim', 'jump_drift', 'sprint_nitro'];
 
-export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, canEnter, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) { … });
+export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, canEnter, cover, aiming, lowAmmo, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) { … });
 
 const TONES = { plain: '', red: 'touch-red', green: 'touch-green', blue: 'touch-blue', amber: 'touch-amber' };
 
@@ -403,6 +427,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { VehicleBrand, VehicleKind } from './types';
 import { instantiateVehicleGlb } from './glbAssets';
+import { freeze } from './frame';
 
 export interface LampHandle { emissiveIntensity: number }
 export interface VehicleRig {
@@ -426,6 +451,7 @@ export interface VehicleRig {
   headlightBeams: THREE.Mesh[];
   contactShadow: THREE.Mesh;
   setDoorOpen: (openRatio: number) => void;
+  doorHandle: () => [number, number, number] | null;
   setDetail: (near: boolean, shadow: boolean) => void;
   dispose: () => void;
 }
@@ -643,7 +669,7 @@ The bridge between Solaris and Oujda, the coast, shop signs and building facades
 
 URL switches: `?autostart=1`, `?city=solaris`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
-Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts`
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts`
 ```
 
 ### tools/oujda/facade_models.py · signatures only
@@ -820,5 +846,5 @@ if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 67 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (184 KB)
+- omitted (budget): 73 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (208 KB)

@@ -3,7 +3,7 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd); out="$here/../../public/world/oujda"; PY=$1; W=$2; N=$3; PICS=$4; mkdir -p "$out" "$W/mat" "$W/bake"
 if [ "$5" != fast ]; then
-  "$PY" "$here/materials.py" "$PICS" "$W/mat"; "$PY" "$here/facade_models.py" "$W" "$PICS" "$W/bake"; "$PY" "$here/sheets.py" "$W/bake" "$out"; cp "$W"/mat/*.webp "$out/"
+  "$PY" "$here/materials.py" "$PICS" "$W/mat"; "$PY" "$here/facade_models.py" "$W" "$PICS" "$W/bake"; "$PY" "$here/sheets.py" "$W/bake" "$out"; cp "$W"/mat/*.webp "$out/"; "$PY" "$here/half.py" "$out"
   "$PY" "$here/build_layout.py" "$W" "$W"
 fi
 "$PY" "$here/build_city.py" "$W"; "$PY" "$here/build_props.py" "$W"

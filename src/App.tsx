@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Gta7GameEngine } from './game/gameEngine';
 import { REALISTIC_GRAPHICS_DEFAULTS } from './game/realismPipeline';
 import { HudSnapshot } from './game/types';
 import { TitleScreen } from './components/TitleScreen';
 import { GameHud } from './components/GameHud';
 import { NoWebGl, hasWebGl } from './components/NoWebGl';
+import { RotateHint } from './components/RotateHint';
+import { TouchAction } from './components/TouchControls';
+import { usePortrait, useTouch } from './screen';
 import { StatusModal } from './components/StatusModal';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -77,6 +80,17 @@ export default function App() {
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [graphicsOpen, setGraphicsOpen] = useState(false);
   const [failed, setFailed] = useState(() => !hasWebGl());
+  const [lost, setLost] = useState(false);
+  const [upright, setUpright] = useState(false);
+  const touch = useTouch(), portrait = usePortrait();
+  // the same functions on every render, so the on-screen controls never redraw under a thumb
+  const thumbs = useMemo(() => ({
+    move: (x: number, y: number) => engineRef.current?.setVirtualMove(x, y),
+    look: (dx: number, dy: number) => engineRef.current?.setVirtualLook(dx, dy),
+    action: (a: TouchAction, on?: boolean) => engineRef.current?.triggerVirtualAction(a, on),
+    camera: () => engineRef.current?.cycleCamera(),
+    radio: () => engineRef.current?.cycleRadio(),
+  }), []);
   const [modalTab, setModalTab] = useState<'gps' | 'mechanic' | 'controls'>('gps');
 
   useEffect(() => {
@@ -105,9 +119,12 @@ export default function App() {
       return;
     }
     engineRef.current = engine;
+    const canvas = container.querySelector('canvas'), onLost = (e: Event) => { e.preventDefault(); engine.pauseGame(); setLost(true); };   // the phone took the graphics memory back
+    canvas?.addEventListener('webglcontextlost', onLost);
     if (import.meta.env.DEV) (window as unknown as { __game: Gta7GameEngine }).__game = engine; // for automated checks
 
     return () => {
+      canvas?.removeEventListener('webglcontextlost', onLost);
       engine.dispose();
       engineRef.current = null;
     };
@@ -129,6 +146,7 @@ export default function App() {
           cityProgress={hud.cityProgress}
           onStart={(where) => engineRef.current?.startGame(where)}
           onSelectTimeOfDay={(tod) => engineRef.current?.setTimeOfDay(tod)}
+          touch={touch}
         />
       )}
 
@@ -149,12 +167,14 @@ export default function App() {
           onToggleMute={() => engineRef.current?.toggleMute()}
           onCycleTime={() => engineRef.current?.cycleTimeOfDay()}
           onSelectWeapon={(w) => engineRef.current?.selectWeapon(w)}
-          onCycleCamera={() => engineRef.current?.cycleCamera()}
-          onCycleRadio={() => engineRef.current?.cycleRadio()}
+          onCycleCamera={thumbs.camera}
+          onCycleRadio={thumbs.radio}
           onToggleMouseAim={() => engineRef.current?.toggleMouseAimLock()}
           onSetSensitivity={(val) => engineRef.current?.setMouseSensitivity(val)}
-          onTriggerAction={(action, active) => engineRef.current?.triggerVirtualAction(action, active)}
-          onVirtualMove={(x, y) => engineRef.current?.setVirtualMove(x, y)}
+          onTriggerAction={thumbs.action}
+          onVirtualMove={thumbs.move}
+          onVirtualLook={thumbs.look}
+          touch={touch}
         />
       )}
 
@@ -170,7 +190,16 @@ export default function App() {
           onStartMission={(idx) => engineRef.current?.startMissionByIndex(idx)}
           onSelectTimeOfDay={(tod) => engineRef.current?.setTimeOfDay(tod)}
           onDeliverVehicle={(specId) => engineRef.current?.deliverVehicle(specId)}
+          touch={touch}
         />
+      )}
+
+      {touch && portrait && !upright && <RotateHint onDismiss={() => setUpright(true)} />}
+      {lost && (
+        <div role="alertdialog" aria-label="Graphics stopped" className="fixed inset-0 z-50 bg-[#0b0e14] flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <p className="max-w-sm text-sm text-slate-200">Your device took back the graphics memory. Close other tabs and apps, then start again.</p>
+          <button type="button" onClick={() => window.location.reload()} className="px-7 py-3 bg-amber-500 active:bg-amber-400 text-[#0b0e14] font-display text-xl font-extrabold tracking-wider uppercase">Restart the game</button>
+        </div>
       )}
     </div>
   );

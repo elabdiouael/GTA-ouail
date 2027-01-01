@@ -250,7 +250,7 @@ export class Gta7GameEngine {
   private disposed = false;
   private pixelRatio = 1;
   private maxPixelRatio = 1;
-  private pace = { last: 0, sum: 0, n: 0, good: 0, bad: 0 };
+  private pace = { last: 0, sum: 0, n: 0, good: 0, bad: 0, capped: false, before: 0 };
   private lastTime = performance.now();
   private elapsed = 0;
   private hudEmitTimer = 0;
@@ -399,6 +399,10 @@ export class Gta7GameEngine {
   private rightMouseDown = false;
   private virtualMoveX = 0;
   private virtualMoveY = 0;
+  /** touch screen: firing with a thumb (gets a little help with aiming) and seconds since the thumb last turned the camera */
+  private virtualFire = false;
+  private sinceLook = 9;
+  private readonly touch = window.matchMedia('(pointer: coarse)').matches;
 
   private onKeyDownBound: (e: KeyboardEvent) => void;
   private onKeyUpBound: (e: KeyboardEvent) => void;
@@ -450,7 +454,7 @@ export class Gta7GameEngine {
     this.camera = new THREE.PerspectiveCamera(60, w / h, 0.3, 2400);
 
     this.textures = createProceduralTextures(this.renderer);
-    this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl || this.quality.tier === 'low');
+    this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl || this.quality.tier === 'low' || this.quality.tier === 'mini');
     this.world.applyGraphicsSettings(this.graphics);
     applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.quality);
     this.sunOffset.copy(this.world.sunLight.position);
@@ -581,6 +585,7 @@ export class Gta7GameEngine {
       this.mouseDragUp = 0;
       this.virtualMoveX = 0;
       this.virtualMoveY = 0;
+      this.virtualFire = false;
       this.lastMouseX = -1;
       this.lastMouseY = -1;
     };
@@ -595,6 +600,7 @@ export class Gta7GameEngine {
     document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
     window.addEventListener('blur', this.onBlurBound);
     window.addEventListener('resize', this.onResizeBound);
+    document.addEventListener('visibilitychange', this.onVisibility);
 
     document.body.dataset.state = 'title';
     void preloadVehicles(Object.keys(VEHICLE_SPECS) as VehicleBrand[]);
@@ -867,7 +873,7 @@ export class Gta7GameEngine {
     if (where === 'oujda') this.placePlayer(OUJDA_SPAWN.x, OUJDA_SPAWN.z);
     else this.placePlayer(PLAYER_SPAWN.x, PLAYER_SPAWN.z, PLAYER_SPAWN.heading);
     this.startMissionByIndex(where === 'oujda' ? MISSIONS.findIndex((m) => m.id === 'oujda_rallye') : 0);
-    this.showBanner(where === 'oujda' ? 'OUJDA' : 'SOLARIS BAY', where === 'oujda' ? 'Place du 16 Août · WASD Move · [E] Drive · Click the radar for GPS' : 'WASD Move · [Ctrl] Crouch · [C] Slide/Roll · [E] Drive', 'gold', 3.8);
+    this.showBanner(where === 'oujda' ? 'OUJDA' : 'SOLARIS BAY', this.touch ? (where === 'oujda' ? 'Place du 16 Août · Tap the map for GPS' : 'Tap the map for GPS') : where === 'oujda' ? 'Place du 16 Août · WASD Move · [E] Drive · Click the radar for GPS' : 'WASD Move · [Ctrl] Crouch · [C] Slide/Roll · [E] Drive', 'gold', 3.8);
     this.emitHud();
   }
 
@@ -888,6 +894,9 @@ export class Gta7GameEngine {
     this.managePopulation(0, true);
   }
 
+  /** Another app, a call, the lock screen: stop the game and the sound. */
+  private onVisibility = () => { if (document.hidden) { this.pauseGame(); this.sound.suspend(); } };
+
   public pauseGame() {
     if (this.gameState !== 'playing') return;
     this.gameState = 'paused';
@@ -896,7 +905,7 @@ export class Gta7GameEngine {
     this.renderer.domElement.style.cursor = 'default';
     document.exitPointerLock?.();
     this.keys.clear();
-    this.mouseDown = false;
+    this.mouseDown = this.rightMouseDown = this.virtualFire = false;
     this.virtualMoveX = 0;
     this.virtualMoveY = 0;
     this.emitHud();
@@ -904,6 +913,7 @@ export class Gta7GameEngine {
 
   public resumeGame() {
     if (this.gameState !== 'paused') return;
+    this.sound.unlock();
     this.gameState = 'playing';
     document.body.dataset.state = 'playing';
     if (document.activeElement instanceof HTMLElement) {
@@ -983,12 +993,13 @@ export class Gta7GameEngine {
   }
 
   public triggerVirtualAction(
-    action: 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs',
+    action: 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim',
     active = true
   ) {
     this.sound.unlock();
     if (action === 'enter' && active) this.handleVehicleToggle();
-    else if (action === 'attack') this.mouseDown = active;
+    else if (action === 'attack') this.mouseDown = this.virtualFire = active;
+    else if (action === 'aim') this.rightMouseDown = active;
     else if (action === 'jump_drift') {
       if (active) {
         this.justPressed.add('Space');
@@ -1013,6 +1024,31 @@ export class Gta7GameEngine {
   public setVirtualMove(x: number, y: number) {
     this.virtualMoveX = Math.max(-1, Math.min(1, x));
     this.virtualMoveY = Math.max(-1, Math.min(1, y));
+  }
+
+  /** A thumb dragged over the screen, in CSS pixels. */
+  public setVirtualLook(dx: number, dy: number) {
+    if (this.gameState !== 'playing') return;
+    const k = 0.0062 * this.mouseSensitivity * (this.rightMouseDown ? 0.5 : this.virtualFire ? 0.7 : 1);
+    this.camYaw -= dx * k;
+    this.camPitch = Math.max(-0.52, Math.min(0.72, this.camPitch + dy * k * 0.72));
+    this.sinceLook = 0;
+  }
+
+  /** Thumbs are not as precise as a mouse: while shooting or aiming by touch the view leans towards somebody who is nearly in the sights. */
+  private assistAim(dt: number) {
+    if (this.pWeapon === 'unarmed' || !(this.virtualFire || this.rightMouseDown) || this.sinceLook < 0.1) return;
+    const c = this.camera.position; this.camera.getWorldDirection(_v3);
+    const yaw = Math.atan2(_v3.x, _v3.z), pitch = Math.asin(Math.max(-1, Math.min(1, _v3.y)));
+    let best = 0.24, turn = 0, tilt = 0;
+    for (const p of this.peds) {
+      const dx = p.x - c.x, dz = p.z - c.z, d = Math.hypot(dx, dz); if (p.koTimer > 0 || d > 45 || Math.hypot(p.x - this.px, p.z - this.pz) < 1) continue;
+      const a = Math.atan2(dx, dz) - yaw, off = Math.atan2(Math.sin(a), Math.cos(a)), score = Math.abs(off) * (p.isPolice ? 0.6 : 1);
+      if (score < best && clearFraction(c.x, c.y, c.z, p.x, p.y + 1.25, p.z) >= 1) { best = score; turn = off; tilt = Math.atan2(p.y + 1.25 - c.y, d) - pitch; }
+    }
+    if (best >= 0.24) return;
+    const k = 1 - Math.exp(-7 * dt);
+    this.camYaw += turn * k; this.camPitch = Math.max(-0.52, Math.min(0.72, this.camPitch - tilt * k * 0.7));
   }
 
   public setTimeOfDay(tod: TimeOfDay) {
@@ -1606,9 +1642,14 @@ export class Gta7GameEngine {
     p.sum += ms;
     if (++p.n < 45) return;
     const avg = p.sum / p.n; p.sum = p.n = 0;
+    // a phone that saves battery shows 30 frames a second whatever we draw: when far fewer pixels change nothing, stop giving up quality for it
+    const at30 = Math.abs(avg - 33.4) < 1.2;
+    if (p.capped) { if (avg < 30 || avg > 38) p.capped = false; else return; }
     p.good = avg < 17.6 ? p.good + 1 : 0;
     let next = this.pixelRatio; const floor = this.maxPixelRatio * this.quality.minRatio;
     if (avg > 20) {
+      if (this.pixelRatio >= this.maxPixelRatio - 0.01) p.before = avg;
+      if (this.pixelRatio <= floor + 0.01 && at30 && Math.abs(p.before - avg) < 1.2) { p.capped = true; p.bad = 0; this.setRatio(Math.max(floor, this.maxPixelRatio * 0.85)); return; }
       if (this.pixelRatio <= floor + 0.01 && avg > 23 && ++p.bad >= 3) { p.bad = 0; this.stepDown(); return; }
       next = Math.max(floor, this.pixelRatio * (avg > 34 ? 0.75 : avg > 25 ? 0.86 : 0.93));
     } else { p.bad = 0; if (p.good >= 7) { next = Math.min(this.maxPixelRatio, this.pixelRatio * 1.08); p.good = 0; } }
@@ -1617,9 +1658,9 @@ export class Gta7GameEngine {
   }
   private setRatio(r: number) { this.pixelRatio = r; this.renderer.setPixelRatio(r); this.composer?.setPixelRatio(r); }
 
-  /** high -> medium -> low while playing. Textures stay, everything that costs time every frame shrinks. */
+  /** high -> medium -> low -> mini while playing. Textures stay, everything that costs time every frame shrinks. */
   private stepDown() {
-    const t = this.quality.tier, next = t === 'high' ? 'medium' : t === 'medium' ? 'low' : null;
+    const t = this.quality.tier, next = t === 'high' ? 'medium' : t === 'medium' ? 'low' : t === 'low' ? 'mini' : null;
     if (!next || this.qualityFixed) return;
     this.quality = QUALITY[next]; console.info(`graphics: too slow, now ${next}`);
     if (!this.quality.post && this.composer) { this.composer.dispose(); this.composer = null; this.bloomPass = null; this.bokehPass = null; this.motionBlurPass = null; }
@@ -1975,16 +2016,16 @@ export class Gta7GameEngine {
         if (v.isPolice) {
           this.showBanner(
             seq.carjackHandled ? 'OFFICER PULLED FROM CRUISER' : 'SC-PD UNIT HIJACKED',
-            'Press [H] to Toggle Police Siren & Strobe Bar',
+            this.touch ? 'Siren button: lights and sound' : 'Press [H] to Toggle Police Siren & Strobe Bar',
             'red',
             2.6
           );
         } else if (seq.carjackHandled) {
           this.showBanner('DRIVER PULLED OUT', `${v.name.toUpperCase()} Stolen · [H] Horn`, 'gold', 2.6);
         } else if (v.kind === 'helicopter') {
-          this.showBanner(v.name.toUpperCase(), 'Space Ascend · Shift Descend · WASD Fly', 'cyan', 3.4);
+          this.showBanner(v.name.toUpperCase(), this.touch ? 'Up and Down to climb · left thumb to fly' : 'Space Ascend · Shift Descend · WASD Fly', 'cyan', 3.4);
         } else {
-          this.showBanner(v.name.toUpperCase(), 'Shift Nitro · Space Drift · [H] Horn · [B] Customs', 'gold', 2.5);
+          this.showBanner(v.name.toUpperCase(), this.touch ? '' : 'Shift Nitro · Space Drift · [H] Horn · [B] Customs', 'gold', 2.5);
         }
       }
       return;
@@ -2099,6 +2140,8 @@ export class Gta7GameEngine {
     }
     this.mouseDragUp = Math.max(0, this.mouseDragUp - dt * 3.8);
 
+    this.sinceLook += dt;
+    if (!this.activeVehicle && this.touch) this.assistAim(dt);
     if (this.keys.has('KeyQ')) this.camYaw += 1.9 * dt;
     if (this.keys.has('KeyZ')) this.camYaw -= 1.9 * dt;
 
@@ -3176,7 +3219,7 @@ export class Gta7GameEngine {
     if (kmh > this.stats.topSpeedKmh) this.stats.topSpeedKmh = kmh;
     this.stats.distanceKm += Math.hypot(v.x - prevX, v.z - prevZ) / 1000;
 
-    if (!this.mouseDragging && !this.pointerLocked && !this.mouseAimLocked && Math.abs(v.speed) > 3) {
+    if (!this.mouseDragging && !this.pointerLocked && !this.mouseAimLocked && this.sinceLook > 1.1 && Math.abs(v.speed) > 3) {
       let yawDiff = v.heading - this.camYaw;
       while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
       while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
@@ -4682,6 +4725,7 @@ export class Gta7GameEngine {
     document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
     window.removeEventListener('blur', this.onBlurBound);
     window.removeEventListener('resize', this.onResizeBound);
+    document.removeEventListener('visibilitychange', this.onVisibility);
 
     if (this.envTexture) this.envTexture.dispose();
     if (this.composer) this.composer.dispose();

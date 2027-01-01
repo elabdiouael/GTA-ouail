@@ -18,7 +18,8 @@ async function bitmap(url: string): Promise<ImageBitmap> {
 }
 
 export async function loadCityTextures(base: string, aniso: number, size: number): Promise<CityTextures> {
-  const [fc, fd, fm, mc, md] = await Promise.all(['facade_color', 'facade_data', 'facade_mask', 'material_color', 'material_data'].map((n) => bitmap(`${base}${n}.webp`)));
+  // a decoded full sheet takes 100 MB: small layers come from half-size files, and only what is being cut up stays in memory
+  const half = size <= 512 ? '_half' : '', get = (n: string) => bitmap(`${base}${n}.webp`);
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = size;
   const g = canvas.getContext('2d', { willReadFrequently: true })!;
@@ -37,16 +38,18 @@ export async function loadCityTextures(base: string, aniso: number, size: number
     t.format = THREE.RGBAFormat; t.type = THREE.UnsignedByteType; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
     t.generateMipmaps = true; t.anisotropy = srgb ? aniso : Math.min(4, aniso); t.needsUpdate = true;
+    t.onUpdate = () => { t.image = { data: null as unknown as Uint8Array, width: size, height: size, depth: layers }; t.onUpdate = null; };   // the graphics card has it now
     return t;
   };
   const cut = new Set([17, 19, 21, 22]);                       // railing, seats, vines, net carry coverage in alpha
-  const out = {
-    sheetColor: await build(fc, SHEETS, true, (m, i, p) => (cut.has(i) ? m[p + 2] : m[p]), fm),
-    sheetData: await build(fd, SHEETS, false, (m, _i, p) => m[p + 1], fm),
-    scanColor: await build(mc, SCANS, true), scanData: await build(md, SCANS, false),
-  };
-  [fc, fd, fm, mc, md].forEach((b) => b.close());
-  return out;
+  const fm = await get('facade_mask');
+  const [fc, fd] = await Promise.all([get('facade_color' + half), get('facade_data' + half)]);
+  const sheetColor = await build(fc, SHEETS, true, (m, i, p) => (cut.has(i) ? m[p + 2] : m[p]), fm); fc.close();
+  const sheetData = await build(fd, SHEETS, false, (m, _i, p) => m[p + 1], fm); fd.close(); fm.close();
+  const [mc, md] = await Promise.all([get('material_color' + half), get('material_data' + half)]);
+  const scanColor = await build(mc, SCANS, true); mc.close();
+  const scanData = await build(md, SCANS, false); md.close();
+  return { sheetColor, sheetData, scanColor, scanData };
 }
 
 export interface CityUniforms { night: { value: number }; sun: { value: THREE.Vector3 } }

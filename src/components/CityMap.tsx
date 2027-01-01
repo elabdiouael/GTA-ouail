@@ -153,10 +153,10 @@ export function CityMap({ hud, onSetWaypoint }: CityMapProps) {
     c.restore();
   }, [view, size, hud]);
 
-  const btn = 'w-9 h-9 grid place-items-center bg-[#0b0e14]/90 border border-white/20 text-white text-lg font-bold hover:bg-amber-500 hover:text-[#0b0e14] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400';
+  const btn = 'w-11 h-11 grid place-items-center bg-[#0b0e14]/90 border border-white/20 text-white text-lg font-bold hover:bg-amber-500 hover:text-[#0b0e14] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400';
   return (
-    <div className="mb-5">
-      <div className="relative h-[300px] sm:h-[380px] border border-white/15 overflow-hidden bg-[#0e283b]">
+    <div className="mb-5 short:mb-3">
+      <div className="relative h-[300px] sm:h-[380px] short:!h-[max(160px,calc(100dvh-12.75rem))] border border-white/15 overflow-hidden bg-[#0e283b]">
         <canvas
           ref={canvasRef}
           data-testid="city-map"
@@ -199,7 +199,7 @@ export function CityMap({ hud, onSetWaypoint }: CityMapProps) {
             <b className="text-white">{hud.gps.custom ? 'Your destination' : hud.missionTitle}</b> · {(hud.gps.distanceM / 1000).toFixed(1)} km · {hud.gps.etaMin} min
           </span>
         ) : (
-          <span>Click a street to set your GPS destination</span>
+          <span>Tap a street to set your GPS destination</span>
         )}
         {hud.gps?.custom && (
           <button type="button" onClick={() => onSetWaypoint(null)} className="px-3 py-1.5 border border-white/20 font-semibold hover:bg-white/10 cursor-pointer">

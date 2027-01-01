@@ -26,9 +26,12 @@ export class SoundEngine {
     'Atlas Beats · Maghreb Drive',
   ];
 
+  /** Silence while the page is in the background; `unlock` brings the sound back. */
+  public suspend() { if (this.ctx?.state === 'running') this.ctx.suspend().catch(() => {}); }
+
   public unlock() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') {
+      if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') {          // iOS also has 'interrupted', after a call
         this.ctx.resume().catch(() => {});
       }
       return;

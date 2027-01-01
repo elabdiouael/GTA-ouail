@@ -5,9 +5,11 @@ import { MAP_BOUNDS, baseMap, drawRoute, routeColor } from '../game/mapDraw';
 interface MinimapRadarProps {
   hud: HudSnapshot;
   onOpenMap: () => void;
+  /** small version for phones */
+  compact?: boolean;
 }
 
-export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
+export function MinimapRadar({ hud, onOpenMap, compact = false }: MinimapRadarProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const trailingHealthRef = useRef(hud.health);
 
@@ -201,7 +203,7 @@ export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
   const energyPct = Math.max(0, Math.min(100, hud.inVehicle ? hud.nitroRatio * 100 : hud.stamina));
 
   return (
-    <div className="pointer-events-auto flex flex-col gap-1.5 w-[212px] sm:w-[236px]">
+    <div className={`pointer-events-auto flex flex-col gap-1.5 ${compact ? 'w-[150px]' : 'w-[212px] sm:w-[236px]'}`}>
       {hud.gps && hud.gps.turn !== 'arrive' && (hud.inVehicle || hud.gps.custom) && (
         <div className="flex items-center gap-2 bg-[#0b0e14]/90 px-2 py-1.5" data-testid="gps-turn">
           <svg viewBox="0 0 24 24" className="w-7 h-7 shrink-0" fill="none" stroke={routeColor(hud.gps.custom)} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -249,7 +251,7 @@ export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) {
         aria-label="Open the GPS map, mechanic delivery and fast travel"
         className="relative overflow-hidden border-2 border-[#0b0e14] bg-[#0e283b] shadow-[0_6px_22px_rgba(0,0,0,0.65)] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
       >
-        <canvas ref={canvasRef} width={236} height={140} className="block w-full h-[126px] sm:h-[140px]" />
+        <canvas ref={canvasRef} width={236} height={140} className={`block w-full ${compact ? 'h-[89px]' : 'h-[126px] sm:h-[140px]'}`} />
         <span className="absolute top-1.5 left-2 text-[10px] font-semibold tracking-wider text-white/85 uppercase hud-text-stroke">
           N · GPS
         </span>

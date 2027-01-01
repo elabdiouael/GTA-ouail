@@ -16,6 +16,7 @@ interface StatusModalProps {
   onStartMission: (missionIdx: number) => void;
   onSelectTimeOfDay: (tod: TimeOfDay) => void;
   onDeliverVehicle: (specId: string) => void;
+  touch: boolean;
 }
 
 const TIME_OPTS: { id: TimeOfDay; label: string }[] = [
@@ -23,6 +24,17 @@ const TIME_OPTS: { id: TimeOfDay; label: string }[] = [
   { id: 'noon', label: 'High Noon' },
   { id: 'sunset', label: 'Vice Sunset' },
   { id: 'night', label: 'Midnight' },
+];
+
+const TOUCH_KEYS = [
+  ['Left thumb', 'Walk or steer · push past the ring to run'],
+  ['Right thumb', 'Drag the free screen to look around'],
+  ['Fire / Aim', 'Keep a finger on it and drag to aim'],
+  ['Get in', 'Shows up next to a car, bike or helicopter'],
+  ['Gas / Brake', 'Keep braking to drive backwards'],
+  ['Weapon box', 'Tap it, top right, for the next weapon'],
+  ['Map', 'Tap it, top left · tap a street for GPS'],
+  ['Drift / Nitro', 'Hold while you keep the gas down'],
 ];
 
 export function StatusModal({
@@ -36,6 +48,7 @@ export function StatusModal({
   onStartMission,
   onSelectTimeOfDay,
   onDeliverVehicle,
+  touch,
 }: StatusModalProps) {
   const [tab, setTab] = useState<'gps' | 'mechanic' | 'controls'>(initialTab ?? 'gps');
 
@@ -45,21 +58,21 @@ export function StatusModal({
 
   if (hud.gameState === 'gameover') {
     return (
-      <div className="fixed inset-0 z-30 bg-[#0b0e14]/86 flex items-center justify-center p-6">
+      <div className="fixed inset-0 z-30 bg-[#0b0e14]/86 flex items-center justify-center p-6 short:!p-3">
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Wasted"
-          className="w-full max-w-md bg-[#111621] border border-red-500/40 p-7 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
+          className="w-full max-w-md bg-[#111621] border border-red-500/40 p-7 short:p-4 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
         >
           <div className="text-xs font-semibold tracking-[0.22em] text-red-400 uppercase mb-1">
             Solaris Medical Center
           </div>
-          <h2 className="font-display text-6xl font-extrabold italic text-red-500 tracking-wider leading-none mb-5">
+          <h2 className="font-display text-6xl font-extrabold italic text-red-500 tracking-wider leading-none mb-5 short:text-4xl short:mb-2">
             WASTED
           </h2>
 
-          <div className="grid grid-cols-3 gap-3 border-y border-white/10 py-4 mb-6">
+          <div className="grid grid-cols-3 gap-3 border-y border-white/10 py-4 mb-6 short:py-2 short:mb-3">
             <div>
               <div className="text-[11px] text-slate-400 uppercase">Cash</div>
               <div className="font-display text-2xl font-bold text-emerald-400 font-mono-hud">
@@ -105,15 +118,15 @@ export function StatusModal({
   if (hud.gameState !== 'paused') return null;
 
   return (
-    <div className="fixed inset-0 z-30 bg-[#0b0e14]/86 flex items-center justify-center p-4 sm:p-6">
+    <div className="fixed inset-0 z-30 bg-[#0b0e14]/86 flex items-center justify-center p-4 sm:p-6 short:!p-0">
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Solaris OS Command Center"
-        className="w-full max-w-3xl bg-[#111621] border border-white/15 p-5 sm:p-7 shadow-[0_24px_60px_rgba(0,0,0,0.85)] max-h-[92vh] overflow-y-auto"
+        className="w-full max-w-3xl bg-[#111621] border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] max-h-[92dvh] overflow-y-auto overscroll-contain safe-pad [--pad:1.25rem] sm:[--pad:1.75rem] short:![--pad:0.75rem] !pb-0 short:max-w-none short:h-full short:max-h-none short:border-0"
       >
         {/* Header + Live Balance & Telemetry */}
-        <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-white/10 pb-4 mb-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-white/10 pb-4 mb-4 short:hidden">
           <div>
             <div className="text-xs font-semibold tracking-[0.2em] text-amber-400 uppercase">
               Solaris OS · Satellite Command &amp; Mechanic
@@ -139,7 +152,7 @@ export function StatusModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 mb-5 bg-[#0b0e14] p-1 border border-white/10">
+        <div className="flex items-center gap-1.5 mb-5 short:mb-2.5 bg-[#0b0e14] p-1 border border-white/10">
           <button
             type="button"
             onClick={() => setTab('gps')}
@@ -279,7 +292,7 @@ export function StatusModal({
                 Instant Street-Side Fleet Delivery
               </span>
               <span className="text-xs text-sky-300">
-                Tip: Drive into cyan Solaris Customs bays [B] for $500 repair &amp; respray
+                Tip: Drive into cyan Solaris Customs bays{touch ? '' : ' [B]'} for $500 repair &amp; respray
               </span>
             </div>
 
@@ -355,7 +368,7 @@ export function StatusModal({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {[
+              {(touch ? TOUCH_KEYS : [
                 ['WASD / Arrows', '8-Way Strafe Footwork & Drive / Steer'],
                 ['Shift', 'Explosive Sprint (On Foot) · Nitro Boost (Car)'],
                 ['Ctrl / X', 'Toggle Stealth Crouch (Shrinks Police Sight 38%)'],
@@ -366,7 +379,7 @@ export function StatusModal({
                 ['E', 'Enter / Carjack Supercar, Petit Taxi, SWAT or Heli'],
                 ['H / L', 'Honk Horn or Toggle Police Siren · High-Beams'],
                 ['B', 'Solaris Customs Repair, Respray & Clear Heat ($500)'],
-              ].map(([key, desc]) => (
+              ]).map(([key, desc]) => (
                 <div key={key} className="flex items-center justify-between gap-3 bg-[#172030] px-3 py-2 border border-white/8">
                   <span className="font-mono-hud font-bold text-amber-400 shrink-0">{key}</span>
                   <span className="text-slate-200 text-right truncate">{desc}</span>
@@ -377,7 +390,7 @@ export function StatusModal({
         )}
 
         {/* Primary Modal Actions */}
-        <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-white/10">
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 short:gap-2 py-3 short:py-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-[#111621] border-t border-white/10">
           <button
             type="button"
             onClick={onResume}

@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
-import { Crosshair, Gamepad2, Pause, Phone, Sliders, Sun, Volume2, VolumeX } from 'lucide-react';
+import { ReactNode, useState } from 'react';
+import { Crosshair, Gamepad2, Maximize, Minimize, Pause, Phone, Sliders, Sun, Volume2, VolumeX } from 'lucide-react';
 import { GraphicsSettings, HudSnapshot, WeaponId } from '../game/types';
 import { MinimapRadar } from './MinimapRadar';
 import { GraphicsDrawer } from './GraphicsDrawer';
+import { TouchAction, TouchControls } from './TouchControls';
+import { canFullscreen, toggleFullscreen, useFullscreen } from '../screen';
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -18,11 +20,11 @@ interface GameHudProps {
   onCycleRadio: () => void;
   onToggleMouseAim: () => void;
   onSetSensitivity: (value: number) => void;
-  onTriggerAction: (
-    action: 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs',
-    active?: boolean
-  ) => void;
+  onTriggerAction: (action: TouchAction, active?: boolean) => void;
   onVirtualMove: (x: number, y: number) => void;
+  onVirtualLook: (dx: number, dy: number) => void;
+  /** played with fingers: phone layout with on-screen controls */
+  touch: boolean;
 }
 
 const WEAPON_OPTIONS: { id: WeaponId; key: string; label: string }[] = [
@@ -32,7 +34,242 @@ const WEAPON_OPTIONS: { id: WeaponId; key: string; label: string }[] = [
   { id: 'shotgun', key: '4', label: 'Shotgun' },
 ];
 
-export function GameHud({
+export function GameHud(props: GameHudProps) {
+  const [pad, setPad] = useState<boolean | null>(null);          // the gamepad button overrides what the device suggests
+  return pad ?? props.touch ? <PhoneHud {...props} onHidePad={props.touch ? null : () => setPad(false)} /> : <DesktopHud {...props} onShowPad={() => setPad(true)} />;
+}
+
+/** Dynamic crosshair, hit markers and the health of whoever is in the sights. */
+function AimCrosshair({ hud }: { hud: HudSnapshot }) {
+  if (!(!hud.inVehicle && (hud.weapon !== 'unarmed' || hud.mouseAimLocked))) return null;
+  return (
+    <div
+      data-testid="aim-crosshair"
+      className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
+    >
+      <div className="relative flex items-center justify-center">
+        <svg viewBox="0 0 28 28" className="w-7 h-7">
+          {(() => {
+            const color =
+              hud.aimTargetZone === 'head'
+                ? '#ef4444'
+                : hud.aimTargetZone === 'body'
+                ? '#f59e0b'
+                : hud.crouching
+                ? '#38bdf8'
+                : '#ffffff';
+            return (
+              <>
+                <circle cx="14" cy="14" r="2.2" fill={color} stroke="#0b0e14" strokeWidth="1.2" />
+                <line x1="14" y1="3" x2="14" y2="8.5" stroke={color} strokeWidth="1.4" />
+                <line x1="14" y1="19.5" x2="14" y2="25" stroke={color} strokeWidth="1.4" />
+                <line x1="3" y1="14" x2="8.5" y2="14" stroke={color} strokeWidth="1.4" />
+                <line x1="19.5" y1="14" x2="25" y2="14" stroke={color} strokeWidth="1.4" />
+              </>
+            );
+          })()}
+          {hud.hitFeedback && (
+            <g stroke={hud.hitFeedback.zone === 'head' ? '#ef4444' : '#fbbf24'} strokeWidth="2.1">
+              <line x1="6" y1="6" x2="10.5" y2="10.5" />
+              <line x1="22" y1="6" x2="17.5" y2="10.5" />
+              <line x1="6" y1="22" x2="10.5" y2="17.5" />
+              <line x1="22" y1="22" x2="17.5" y2="17.5" />
+            </g>
+          )}
+        </svg>
+
+        {hud.hitFeedback && (
+          <div
+            key={hud.hitFeedback.seq}
+            data-testid="hit-damage-callout"
+            className={`absolute left-8 top-1/2 -translate-y-1/2 whitespace-nowrap font-display font-extrabold tracking-wide hud-num-stroke ${
+              hud.hitFeedback.zone === 'head' ? 'text-red-500 text-lg' : 'text-amber-300 text-sm'
+            }`}
+          >
+            {hud.hitFeedback.zone === 'head' ? `HEAD -${hud.hitFeedback.damage}` : `-${hud.hitFeedback.damage}`}
+          </div>
+        )}
+      </div>
+
+      {hud.aimTargetHp !== null && (
+        <div className="mt-1.5 w-12 bg-[#0b0e14]/85 border border-white/25 p-[1px]">
+          <div
+            className={`h-1 transition-all duration-100 ${
+              hud.aimTargetZone === 'head' ? 'bg-red-500' : 'bg-amber-400'
+            }`}
+            style={{ width: `${Math.max(0, Math.min(100, hud.aimTargetHp))}%` }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Banner({ hud, className }: { hud: HudSnapshot; className: string }) {
+  if (!hud.bannerText) return null;
+  return (
+    <div className={`fixed ${className} left-1/2 -translate-x-1/2 w-[90vw] max-w-md text-center pointer-events-none`}>
+      <div
+        className={`font-display text-2xl sm:text-4xl font-extrabold italic tracking-wider uppercase hud-num-stroke ${
+          hud.bannerTone === 'red'
+            ? 'text-red-400'
+            : hud.bannerTone === 'cyan'
+            ? 'text-sky-300'
+            : 'text-amber-400'
+        }`}
+      >
+        {hud.bannerText}
+      </div>
+      {hud.bannerSubtext && (
+        <div className="text-xs sm:text-sm font-semibold text-white hud-text-stroke mt-0.5">
+          {hud.bannerSubtext}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** GTA busted arrest warning bar */
+function ArrestBar({ hud }: { hud: HudSnapshot }) {
+  if (hud.bustedProgress <= 0.04) return null;
+  return (
+    <div className="w-60 sm:w-72 bg-[#0b0e14]/92 border border-red-500 px-3 py-2 shadow-[0_8px_24px_rgba(220,38,38,0.45)]">
+      <div className="flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-red-400 mb-1">
+        <span>SC-PD Arresting!</span>
+        <span>{hud.inVehicle ? 'Gas Out!' : 'Sprint / Roll!'}</span>
+      </div>
+      <div className="h-2 bg-slate-900 overflow-hidden">
+        <div
+          className="h-full bg-red-500 transition-all duration-75"
+          style={{ width: `${Math.min(100, hud.bustedProgress * 100)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+const STAR = '12,2 15.1,8.3 22,9.3 17,14.1 18.2,21 12,17.7 5.8,21 7,14.1 2,9.3 8.9,8.3';
+function WantedStars({ hud, className }: { hud: HudSnapshot; className: string }) {
+  return (
+    <div className={className} aria-label={`Wanted level ${hud.wantedStars} of 5`}>
+      {[1, 2, 3, 4, 5].map((starIdx) => {
+        const active = starIdx <= hud.wantedStars;
+        const fill = !active ? 'rgba(11, 14, 20, 0.72)' : hud.policeEvading ? '#38bdf8' : hud.wantedFlashing ? '#ef4444' : '#f59e0b';
+        return (
+          <svg key={starIdx} viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5 short:!w-4 short:!h-4 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+            <polygon points={STAR} fill={fill} stroke={active ? '#0b0e14' : 'rgba(226, 232, 240, 0.55)'} strokeWidth="1.6" />
+          </svg>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Compact layout for phones: map top left, status top right, both thumbs free at the bottom. */
+function PhoneHud({ hud, graphicsOpen, onToggleGraphics, onUpdateGraphics, onPause, onToggleMute, onSelectWeapon, onCycleCamera, onCycleRadio, onToggleMouseAim, onSetSensitivity, onTriggerAction, onVirtualMove, onVirtualLook, onHidePad }: GameHudProps & { onHidePad: (() => void) | null }) {
+  const full = useFullscreen();
+  const armed = hud.weapon !== 'unarmed', police = hud.vehicleKind === 'police' || hud.vehicleKind === 'swat';
+  const slot = WEAPON_OPTIONS.findIndex((w) => w.id === hud.weapon);
+  return (
+    <div data-testid="phone-hud" className="fixed inset-0 z-10 pointer-events-none overflow-hidden">
+      {hud.health > 0 && hud.health < 30 && <div className="absolute inset-0" style={{ boxShadow: 'inset 0 0 70px rgba(220, 38, 38, 0.6)' }} />}
+      <TouchControls
+        mode={!hud.inVehicle ? 'foot' : hud.vehicleKind === 'helicopter' ? 'heli' : 'car'}
+        armed={armed}
+        crouching={hud.crouching}
+        police={police}
+        canEnter={hud.interactPrompt !== null}
+        onMove={onVirtualMove}
+        onLook={onVirtualLook}
+        onAction={onTriggerAction}
+        onCamera={onCycleCamera}
+        onRadio={onCycleRadio}
+      />
+
+      <div className="safe-pad absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-2 [--pad:10px]">
+        <div className="flex items-start gap-2 min-w-0">
+          <MinimapRadar hud={hud} onOpenMap={onPause} compact />
+          <div className="min-w-0 max-w-[190px] portrait:hidden space-y-1">
+            {hud.missionTitle && (
+              <div className="bg-[#0b0e14]/70 px-2 py-1 border-l-2 border-amber-500 text-[10px] leading-tight">
+                <div className="font-bold tracking-wide text-amber-400 uppercase truncate">{hud.missionTitle}</div>
+                {hud.missionDistanceM !== null && <div className="font-mono-hud text-white">{hud.missionDistanceM} m</div>}
+              </div>
+            )}
+            {hud.wantedStars > 0 && hud.policeDispatchText && (
+              <div className={`bg-[#0b0e14]/70 px-2 py-1 border-l-2 text-[10px] font-bold truncate ${hud.policeEvading ? 'border-sky-400 text-sky-300' : 'border-red-500 text-red-300'}`}>{hud.policeDispatchText}</div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col items-end gap-1 shrink-0">
+          <div className="pointer-events-auto flex gap-1.5">
+            {onHidePad && <TopButton label="Hide on-screen controls" onPress={onHidePad}><Gamepad2 className="w-5 h-5 text-emerald-400" /></TopButton>}
+            <TopButton label={hud.muted ? 'Sound on' : 'Sound off'} onPress={onToggleMute}>{hud.muted ? <VolumeX className="w-5 h-5 text-red-400" /> : <Volume2 className="w-5 h-5" />}</TopButton>
+            <TopButton label="Settings" onPress={onToggleGraphics}><Sliders className="w-5 h-5" /></TopButton>
+            {canFullscreen() && <TopButton label={full ? 'Leave full screen' : 'Full screen'} onPress={toggleFullscreen}>{full ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}</TopButton>}
+            <TopButton label="Pause and map" onPress={onPause}><Pause className="w-5 h-5" /></TopButton>
+          </div>
+          <div className="flex items-center gap-2">
+            <WantedStars hud={hud} className="flex items-center gap-0.5" />
+            <span data-testid="hud-cash" className="font-display text-xl font-extrabold text-emerald-400 hud-num-stroke leading-none">${hud.cash.toLocaleString()}</span>
+          </div>
+          {!hud.inVehicle && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Next weapon"
+              onClick={() => onSelectWeapon(WEAPON_OPTIONS[(slot + 1) % WEAPON_OPTIONS.length].id)}
+              className="pointer-events-auto h-10 min-w-[104px] px-3 flex items-center justify-between gap-2 bg-[#0b0e14]/70 active:bg-amber-500 border border-white/25 text-xs font-bold text-white"
+            >
+              <span>{WEAPON_OPTIONS[slot]?.label}</span>
+              <span className="font-mono-hud text-amber-300">{armed ? hud.ammo : '▸'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <AimCrosshair hud={hud} />
+      <Banner hud={hud} className="top-32 short:top-[74px] px-4" />
+
+      <div className="safe-pad absolute bottom-0 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-1.5 [--pad:10px] portrait:bottom-64">
+        <ArrestBar hud={hud} />
+        {hud.customsPrompt && (
+          <button type="button" onClick={() => onTriggerAction('customs')} className="pointer-events-auto min-h-11 px-4 bg-[#0b0e14]/85 active:bg-sky-400 border border-sky-400 text-xs font-bold text-sky-300">
+            {plain(hud.customsPrompt)}
+          </button>
+        )}
+        {hud.interactPrompt && <div data-testid="interact-prompt" className="text-xs font-semibold text-white hud-text-stroke">{plain(hud.interactPrompt)}</div>}
+        {hud.inVehicle && (
+          <div data-testid="vehicle-hud" className="text-center hud-text-stroke leading-none">
+            <div className="font-mono-hud text-3xl font-bold text-white">
+              {hud.speedKmh}
+              <span className="ml-1 text-[10px] text-slate-200">KM/H</span>
+            </div>
+            <div className="mt-1 text-[10px] font-semibold text-amber-300">
+              {hud.vehicleName} · {hud.vehicleKind === 'helicopter' ? `${hud.altitudeM} m` : `G${hud.gear}`} · {hud.vehicleHealth}%
+            </div>
+          </div>
+        )}
+      </div>
+
+      <GraphicsDrawer open={graphicsOpen} graphics={hud.graphics} mouseSensitivity={hud.mouseSensitivity} mouseAimLocked={hud.mouseAimLocked} onClose={onToggleGraphics} onUpdate={onUpdateGraphics} onSetSensitivity={onSetSensitivity} onToggleMouseAim={onToggleMouseAim} touch />
+    </div>
+  );
+}
+
+/** "[E] Drive Petit Taxi" without the key nobody has on a phone */
+const plain = (t: string) => t.replace(/^\[\w+\] /, '');
+
+function TopButton({ label, onPress, children }: { label: string; onPress: () => void; children: ReactNode }) {
+  return (
+    <button type="button" tabIndex={-1} aria-label={label} onClick={onPress} className="w-11 h-11 flex items-center justify-center bg-[#0b0e14]/60 active:bg-amber-500 active:text-[#0b0e14] text-white border border-white/25">
+      {children}
+    </button>
+  );
+}
+
+function DesktopHud({
   hud,
   graphicsOpen,
   onToggleGraphics,
@@ -47,16 +284,9 @@ export function GameHud({
   onToggleMouseAim,
   onSetSensitivity,
   onTriggerAction,
-  onVirtualMove,
-}: GameHudProps) {
+  onShowPad,
+}: GameHudProps & { onShowPad: () => void }) {
   const lowHp = hud.health > 0 && hud.health < 30;
-  const [touchPadOpen, setTouchPadOpen] = useState(false);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0)) {
-      setTouchPadOpen(true);
-    }
-  }, []);
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-4 sm:p-6">
@@ -128,13 +358,9 @@ export function GameHud({
               title="On-Screen Controls"
               onClick={(e) => {
                 e.currentTarget.blur();
-                setTouchPadOpen((p) => !p);
+                onShowPad();
               }}
-              className={`w-8 h-8 flex items-center justify-center border cursor-pointer transition-colors ${
-                touchPadOpen
-                  ? 'bg-emerald-400 text-[#0b0e14] border-emerald-300'
-                  : 'bg-[#0b0e14]/82 hover:bg-[#1a2232] text-slate-200 border-white/15'
-              }`}
+              className="w-8 h-8 flex items-center justify-center bg-[#0b0e14]/82 hover:bg-[#1a2232] text-slate-200 border border-white/15 cursor-pointer transition-colors"
             >
               <Gamepad2 className="w-4 h-4" />
             </button>
@@ -213,30 +439,7 @@ export function GameHud({
             </button>
           </div>
 
-          {/* 5 Wanted Stars (Flashing Red/Blue Police Strobe Effect) */}
-          <div className="flex items-center gap-0.5 sm:gap-1 mt-0.5" aria-label={`Wanted level ${hud.wantedStars} of 5`}>
-            {[1, 2, 3, 4, 5].map((starIdx) => {
-              const active = starIdx <= hud.wantedStars;
-              const fill = !active
-                ? 'rgba(11, 14, 20, 0.72)'
-                : hud.policeEvading
-                ? '#38bdf8'
-                : hud.wantedFlashing
-                ? '#ef4444'
-                : '#f59e0b';
-              const stroke = active ? '#0b0e14' : 'rgba(226, 232, 240, 0.55)';
-              return (
-                <svg key={starIdx} viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
-                  <polygon
-                    points="12,2 15.1,8.3 22,9.3 17,14.1 18.2,21 12,17.7 5.8,21 7,14.1 2,9.3 8.9,8.3"
-                    fill={fill}
-                    stroke={stroke}
-                    strokeWidth="1.6"
-                  />
-                </svg>
-              );
-            })}
-          </div>
+          <WantedStars hud={hud} className="flex items-center gap-0.5 sm:gap-1 mt-0.5" />
 
           <div
             data-testid="hud-cash"
@@ -283,206 +486,15 @@ export function GameHud({
         </div>
       </div>
 
-      {/* CENTER OVERLAYS: Dynamic Crosshair + Hitmarkers */}
-      {!hud.inVehicle && (hud.weapon !== 'unarmed' || hud.mouseAimLocked) && (
-        <div
-          data-testid="aim-crosshair"
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
-        >
-          <div className="relative flex items-center justify-center">
-            <svg viewBox="0 0 28 28" className="w-7 h-7">
-              {(() => {
-                const color =
-                  hud.aimTargetZone === 'head'
-                    ? '#ef4444'
-                    : hud.aimTargetZone === 'body'
-                    ? '#f59e0b'
-                    : hud.crouching
-                    ? '#38bdf8'
-                    : '#ffffff';
-                return (
-                  <>
-                    <circle cx="14" cy="14" r="2.2" fill={color} stroke="#0b0e14" strokeWidth="1.2" />
-                    <line x1="14" y1="3" x2="14" y2="8.5" stroke={color} strokeWidth="1.4" />
-                    <line x1="14" y1="19.5" x2="14" y2="25" stroke={color} strokeWidth="1.4" />
-                    <line x1="3" y1="14" x2="8.5" y2="14" stroke={color} strokeWidth="1.4" />
-                    <line x1="19.5" y1="14" x2="25" y2="14" stroke={color} strokeWidth="1.4" />
-                  </>
-                );
-              })()}
-              {hud.hitFeedback && (
-                <g stroke={hud.hitFeedback.zone === 'head' ? '#ef4444' : '#fbbf24'} strokeWidth="2.1">
-                  <line x1="6" y1="6" x2="10.5" y2="10.5" />
-                  <line x1="22" y1="6" x2="17.5" y2="10.5" />
-                  <line x1="6" y1="22" x2="10.5" y2="17.5" />
-                  <line x1="22" y1="22" x2="17.5" y2="17.5" />
-                </g>
-              )}
-            </svg>
-
-            {hud.hitFeedback && (
-              <div
-                key={hud.hitFeedback.seq}
-                data-testid="hit-damage-callout"
-                className={`absolute left-8 top-1/2 -translate-y-1/2 whitespace-nowrap font-display font-extrabold tracking-wide hud-num-stroke ${
-                  hud.hitFeedback.zone === 'head' ? 'text-red-500 text-lg' : 'text-amber-300 text-sm'
-                }`}
-              >
-                {hud.hitFeedback.zone === 'head' ? `HEAD -${hud.hitFeedback.damage}` : `-${hud.hitFeedback.damage}`}
-              </div>
-            )}
-          </div>
-
-          {hud.aimTargetHp !== null && (
-            <div className="mt-1.5 w-12 bg-[#0b0e14]/85 border border-white/25 p-[1px]">
-              <div
-                className={`h-1 transition-all duration-100 ${
-                  hud.aimTargetZone === 'head' ? 'bg-red-500' : 'bg-amber-400'
-                }`}
-                style={{ width: `${Math.max(0, Math.min(100, hud.aimTargetHp))}%` }}
-              />
-            </div>
-          )}
-        </div>
-      )}
-
-      {hud.bannerText && (
-        <div className="fixed top-36 sm:top-20 left-1/2 -translate-x-1/2 w-[90vw] max-w-md text-center pointer-events-none">
-          <div
-            className={`font-display text-2xl sm:text-4xl font-extrabold italic tracking-wider uppercase hud-num-stroke ${
-              hud.bannerTone === 'red'
-                ? 'text-red-400'
-                : hud.bannerTone === 'cyan'
-                ? 'text-sky-300'
-                : 'text-amber-400'
-            }`}
-          >
-            {hud.bannerText}
-          </div>
-          {hud.bannerSubtext && (
-            <div className="text-xs sm:text-sm font-semibold text-white hud-text-stroke mt-0.5">
-              {hud.bannerSubtext}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* OPTIONAL TOUCH / ON-SCREEN VIRTUAL GAMEPAD OVERLAY */}
-      {touchPadOpen && (
-        <div className="fixed inset-x-4 bottom-44 sm:bottom-48 z-20 flex items-end justify-between pointer-events-none">
-          {/* Virtual D-Pad */}
-          <div className="pointer-events-auto grid grid-cols-3 gap-1 w-28 h-28 bg-[#0b0e14]/65 p-1.5 border border-white/15">
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => onVirtualMove(0, -1)}
-              onPointerUp={() => onVirtualMove(0, 0)}
-              onPointerLeave={() => onVirtualMove(0, 0)}
-              className="bg-white/15 active:bg-amber-500 text-white font-bold text-xs flex items-center justify-center"
-            >
-              ▲
-            </button>
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => onVirtualMove(-1, 0)}
-              onPointerUp={() => onVirtualMove(0, 0)}
-              onPointerLeave={() => onVirtualMove(0, 0)}
-              className="bg-white/15 active:bg-amber-500 text-white font-bold text-xs flex items-center justify-center"
-            >
-              ◀
-            </button>
-            <button
-              type="button"
-              onClick={() => onTriggerAction(hud.inVehicle ? 'horn' : 'crouch')}
-              className="bg-sky-500/25 active:bg-sky-400 text-sky-200 font-bold text-[9px] uppercase flex items-center justify-center"
-            >
-              {hud.inVehicle ? 'HORN' : 'STLTH'}
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => onVirtualMove(1, 0)}
-              onPointerUp={() => onVirtualMove(0, 0)}
-              onPointerLeave={() => onVirtualMove(0, 0)}
-              className="bg-white/15 active:bg-amber-500 text-white font-bold text-xs flex items-center justify-center"
-            >
-              ▶
-            </button>
-            <div />
-            <button
-              type="button"
-              onPointerDown={() => onVirtualMove(0, 1)}
-              onPointerUp={() => onVirtualMove(0, 0)}
-              onPointerLeave={() => onVirtualMove(0, 0)}
-              className="bg-white/15 active:bg-amber-500 text-white font-bold text-xs flex items-center justify-center"
-            >
-              ▼
-            </button>
-            <div />
-          </div>
-
-          {/* Virtual Action Cluster */}
-          <div className="pointer-events-auto grid grid-cols-2 gap-1.5 w-36">
-            <button
-              type="button"
-              onClick={() => onTriggerAction('enter')}
-              className="py-2.5 bg-amber-500/90 active:bg-amber-400 text-[#0b0e14] font-display font-extrabold text-xs uppercase tracking-wider"
-            >
-              {hud.inVehicle ? 'Exit [E]' : 'Drive [E]'}
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => onTriggerAction('sprint_nitro', true)}
-              onPointerUp={() => onTriggerAction('sprint_nitro', false)}
-              onPointerLeave={() => onTriggerAction('sprint_nitro', false)}
-              className="py-2.5 bg-sky-500/85 active:bg-sky-400 text-[#0b0e14] font-display font-extrabold text-xs uppercase tracking-wider"
-            >
-              {hud.inVehicle ? 'Nitro' : 'Sprint'}
-            </button>
-            <button
-              type="button"
-              onPointerDown={() => onTriggerAction('jump_drift', true)}
-              onPointerUp={() => onTriggerAction('jump_drift', false)}
-              onPointerLeave={() => onTriggerAction('jump_drift', false)}
-              className="py-2.5 bg-white/20 active:bg-white/35 text-white font-display font-extrabold text-xs uppercase tracking-wider border border-white/20"
-            >
-              {hud.inVehicle ? 'Drift' : 'Vault'}
-            </button>
-            <button
-              type="button"
-              onPointerDown={() =>
-                hud.inVehicle ? onTriggerAction('horn', true) : onTriggerAction('attack', true)
-              }
-              onPointerUp={() => !hud.inVehicle && onTriggerAction('attack', false)}
-              onPointerLeave={() => !hud.inVehicle && onTriggerAction('attack', false)}
-              className="py-2.5 bg-red-500/85 active:bg-red-400 text-white font-display font-extrabold text-xs uppercase tracking-wider"
-            >
-              {hud.inVehicle ? (hud.vehicleKind === 'police' || hud.vehicleKind === 'swat' ? 'Siren' : 'Horn') : 'Fire'}
-            </button>
-          </div>
-        </div>
-      )}
+      <AimCrosshair hud={hud} />
+      <Banner hud={hud} className="top-36 sm:top-20" />
 
       {/* BOTTOM ROW: Minimap Radar (Left) · Busted / Customs / Interact Prompts (Center) · Speedometer & RPM (Right) */}
       <div className="flex items-end justify-between gap-4">
         <MinimapRadar hud={hud} onOpenMap={onPause} />
 
         <div className="mb-3 flex flex-col items-center gap-1.5">
-          {/* GTA Busted Arrest Warning Bar */}
-          {hud.bustedProgress > 0.04 && (
-            <div className="w-60 sm:w-72 bg-[#0b0e14]/92 border border-red-500 px-3 py-2 shadow-[0_8px_24px_rgba(220,38,38,0.45)]">
-              <div className="flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-red-400 mb-1">
-                <span>SC-PD Arresting!</span>
-                <span>{hud.inVehicle ? 'Gas Out!' : 'Sprint / Roll!'}</span>
-              </div>
-              <div className="h-2 bg-slate-900 overflow-hidden">
-                <div
-                  className="h-full bg-red-500 transition-all duration-75"
-                  style={{ width: `${Math.min(100, hud.bustedProgress * 100)}%` }}
-                />
-              </div>
-            </div>
-          )}
+          <ArrestBar hud={hud} />
 
           {/* Solaris Customs Interactive Tuning Prompt */}
           {hud.customsPrompt && (

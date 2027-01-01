@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2027-01-01 15:41 · 13 files · ~9,155 tokens_
+_llm_extractor v3.0 · 2027-01-01 18:50 · 13 files · ~10,049 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 34, py 13, tsx 9, js 7, md 4, json 4, bash 2, html 1, yaml 1, css 1
+**Files:** ts 35, py 14, tsx 11, js 7, md 4, json 4, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -18,13 +18,11 @@ GTA-ouail/
   scripts/ (2 files omitted)
   src/
     components/
-      GraphicsDrawer.tsx [sig]
-      MinimapRadar.tsx [sig]
       NoWebGl.tsx [sig]
+      RotateHint.tsx [sig]
       TitleScreen.tsx [sig]
-      CityMap.tsx [omitted]
-      GameHud.tsx [omitted]
-      StatusModal.tsx [omitted]
+      TouchControls.tsx [sig]
+      … +5 files omitted
     game/
       oujda/ (7 files omitted)
       vehicleModels.ts [sig]
@@ -32,11 +30,12 @@ GTA-ouail/
     App.tsx [sig]
     index.css
     main.tsx
+    screen.ts [omitted]
   tools/
     characters/ (5 files omitted)
     oujda/
       facade_models.py [sig]
-      … +10 files omitted
+      … +11 files omitted
     vehicles/ (2 files omitted)
     README.md
   index.html
@@ -52,7 +51,15 @@ GTA-ouail/
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0e14" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Oujda VII" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/icons/192.png" />
+    <link rel="apple-touch-icon" href="/icons/180.png" />
     <title>GTA VII: Solaris</title>
     <meta name="description" content="An expansive 3D open-world action sandbox set across six coastal districts of Solaris Bay, featuring articulated procedural character animations, drivable supercars and helicopters, dynamic day/night cycles, AI traffic, and police pursuits." />
     <meta property="og:title" content="GTA VII: Solaris" />
@@ -140,13 +147,16 @@ jobs:
 
 ### src/App.tsx · signatures only
 ```tsx
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Gta7GameEngine } from './game/gameEngine';
 import { REALISTIC_GRAPHICS_DEFAULTS } from './game/realismPipeline';
 import { HudSnapshot } from './game/types';
 import { TitleScreen } from './components/TitleScreen';
 import { GameHud } from './components/GameHud';
 import { NoWebGl, hasWebGl } from './components/NoWebGl';
+import { RotateHint } from './components/RotateHint';
+import { TouchAction } from './components/TouchControls';
+import { usePortrait, useTouch } from './screen';
 import { StatusModal } from './components/StatusModal';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -255,6 +265,48 @@ export default function App() { … }
   paint-order: stroke fill;
   text-shadow: 0 3px 10px rgba(0, 0, 0, 0.75);
 }
+
+@custom-variant short (@media (max-height: 520px));
+
+html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+body { position: fixed; inset: 0; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+button { touch-action: manipulation; }
+canvas { touch-action: none; }
+
+.safe-pad {
+  padding-top: max(var(--pad, 0px), env(safe-area-inset-top));
+  padding-right: max(var(--pad, 0px), env(safe-area-inset-right));
+  padding-bottom: max(var(--pad, 0px), env(safe-area-inset-bottom));
+  padding-left: max(var(--pad, 0px), env(safe-area-inset-left));
+}
+
+.touch-pad {
+  --u: clamp(44px, 14.5vmin, 76px);
+  --r: max(16px, env(safe-area-inset-right));
+  --b: max(16px, env(safe-area-inset-bottom));
+  position: fixed; inset: 0; z-index: 0;
+}
+.touch-stick {
+  position: absolute; left: calc(max(20px, env(safe-area-inset-left)) + var(--u) * 1.25); top: auto; bottom: calc(var(--b) - var(--u) * 0.2);
+  width: calc(var(--u) * 2.1); height: calc(var(--u) * 2.1); translate: -50% 0;
+  display: grid; place-items: center; border-radius: 50%; pointer-events: none; opacity: 0.55;
+  background: rgba(11, 14, 20, 0.28); border: 2px solid rgba(255, 255, 255, 0.35);
+}
+.touch-stick[data-on='1'] { translate: -50% -50%; opacity: 1; }
+.touch-stick[data-run='1'] { border-color: #f59e0b; }
+.touch-stick > div { width: 46%; height: 46%; border-radius: 50%; background: rgba(255, 255, 255, 0.72); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); }
+.touch-btn {
+  position: absolute; pointer-events: auto; touch-action: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+  border-radius: calc(var(--u) * 0.75); color: #fff; background: rgba(11, 14, 20, 0.5); border: 1.5px solid rgba(255, 255, 255, 0.4);
+  font: 700 clamp(9px, 2.7vmin, 12px) / 1 'Barlow Condensed', sans-serif; letter-spacing: 0.04em; text-transform: uppercase; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+.touch-btn svg { width: 40%; max-width: 30px; height: auto; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.8)); }
+.touch-red { background: rgba(185, 28, 28, 0.62); }
+.touch-green { background: rgba(4, 120, 87, 0.62); }
+.touch-blue { background: rgba(3, 105, 161, 0.62); }
+.touch-amber { background: rgba(217, 119, 6, 0.82); }
+.touch-btn[data-on='1'] { border-color: #38bdf8; color: #7dd3fc; }
+.touch-btn[data-down='1'] { background: rgba(255, 255, 255, 0.85); color: #0b0e14; text-shadow: none; }
 ```
 
 ### src/main.tsx
@@ -264,61 +316,6 @@ import App from './App.tsx';
 import './index.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
-```
-
-### src/components/GraphicsDrawer.tsx · signatures only
-```tsx
-import { Sliders, X } from 'lucide-react';
-import { QualityChoice, saveChoice, savedChoice } from '../game/quality';
-import { GraphicsSettings } from '../game/types';
-
-interface GraphicsDrawerProps {
-  open: boolean;
-  graphics: GraphicsSettings;
-  mouseSensitivity: number;
-  mouseAimLocked: boolean;
-  onClose: () => void;
-  onUpdate: (patch: Partial<GraphicsSettings>) => void;
-  onSetSensitivity: (value: number) => void;
-  onToggleMouseAim: () => void;
-}
-
-const CHOICES: QualityChoice[] = ['auto', 'low', 'medium', 'high'];
-
-const TOGGLES: { key: keyof Omit<GraphicsSettings, 'exposure'>; label: string; desc: string }[] = [
-  { key: 'interiorMapping', label: '3D Interior Mapping', desc: 'Parallax virtual rooms inside skyscrapers' },
-  { key: 'wetRoad', label: 'Wet Roughness Puddles', desc: 'Mirror-smooth puddle specular map' },
-  { key: 'planarReflections', label: 'Planar Reflections', desc: 'Real-time mirror pools & wet boulevard' },
-  { key: 'volumetricLight', label: 'Volumetric Light', desc: 'Sun god rays, chandeliers & beams' },
-  { key: 'bloom', label: 'Unreal Emissive Bloom', desc: 'LED headlights, neon & chandeliers' },
-  { key: 'dof', label: 'Cinema Depth of Field', desc: 'Optical background bokeh focus' },
-  { key: 'motionBlur', label: 'Speed Motion Blur', desc: 'Radial velocity blur while racing' },
-];
-
-export function GraphicsDrawer({
-  open,
-  graphics,
-  mouseSensitivity,
-  mouseAimLocked,
-  onClose,
-  onUpdate,
-  onSetSensitivity,
-  onToggleMouseAim,
-}: GraphicsDrawerProps) { … }
-```
-
-### src/components/MinimapRadar.tsx · signatures only
-```tsx
-import { useEffect, useRef } from 'react';
-import { HudSnapshot } from '../game/types';
-import { MAP_BOUNDS, baseMap, drawRoute, routeColor } from '../game/mapDraw';
-
-interface MinimapRadarProps {
-  hud: HudSnapshot;
-  onOpenMap: () => void;
-}
-
-export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) { … }
 ```
 
 ### src/components/NoWebGl.tsx · signatures only
@@ -334,9 +331,19 @@ const STEPS: [string, string][] = [
 export function NoWebGl() { … }
 ```
 
+### src/components/RotateHint.tsx · signatures only
+```tsx
+import { RotateCw } from 'lucide-react';
+import { canFullscreen, enterFullscreen } from '../screen';
+
+export function RotateHint({ onDismiss }: { onDismiss: () => void }) { … }
+```
+
 ### src/components/TitleScreen.tsx · signatures only
 ```tsx
 import { useState } from 'react';
+import { Maximize } from 'lucide-react';
+import { canFullscreen, enterFullscreen, isInstalled } from '../screen';
 import { TimeOfDay } from '../game/types';
 
 interface TitleScreenProps {
@@ -344,6 +351,7 @@ interface TitleScreenProps {
   cityProgress: number;
   onStart: (where: 'oujda' | 'solaris') => void;
   onSelectTimeOfDay: (tod: TimeOfDay) => void;
+  touch: boolean;
 }
 
 const TIME_PRESETS: { id: TimeOfDay; label: string }[] = [
@@ -353,7 +361,39 @@ const TIME_PRESETS: { id: TimeOfDay; label: string }[] = [
   { id: 'night', label: 'Midnight' },
 ];
 
-export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDay }: TitleScreenProps) { … }
+export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDay, touch }: TitleScreenProps) { … }
+```
+
+### src/components/TouchControls.tsx · signatures only
+```tsx
+import { memo, PointerEvent as ReactPointerEvent, ReactNode, useCallback, useEffect, useRef } from 'react';
+import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RotateCcw, Target, Zap } from 'lucide-react';
+
+export type TouchAction = 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim';
+
+interface TouchControlsProps {
+  mode: 'foot' | 'car' | 'heli';
+  armed: boolean;
+  crouching: boolean;
+  police: boolean;
+  canEnter: boolean;
+  onMove: (x: number, y: number) => void;
+  onLook: (dx: number, dy: number) => void;
+  onAction: (action: TouchAction, active?: boolean) => void;
+  onCamera: () => void;
+  onRadio: () => void;
+}
+
+const HELD: TouchAction[] = ['attack', 'aim', 'jump_drift', 'sprint_nitro'];
+
+export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, canEnter, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) { … });
+
+const TONES = { plain: '', red: 'touch-red', green: 'touch-green', blue: 'touch-blue', amber: 'touch-amber' };
+
+function Pad({ name, icon, size, tall, right, bottom, tone = 'plain', on, onHold, onDrag }: {
+  name: string; icon: ReactNode; size: number; tall?: number; right: number; bottom: number; tone?: keyof typeof TONES; on?: boolean;
+  onHold: (down: boolean) => void; onDrag?: (dx: number, dy: number) => void;
+}) { … }
 ```
 
 ### src/game/vehicleModels.ts · signatures only
@@ -590,6 +630,7 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 |---|---|---|
 | Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
 | Oujda: streets, blocks, stadium, landmarks, facades modelled and baked in Blender | `oujda/build.sh <python> <work dir> <node dir> <scan pictures dir> [fast]` | `public/world/oujda/` |
+| Oujda: half-size texture sheets for phones and weak computers | `oujda/half.py <public/world/oujda>` (part of `build.sh`) | `public/world/oujda/*_half.webp` |
 | Light panoramas | `oujda/environments.py <work>/env <out>` | `public/world/env/` |
 | People: 35 Rocketbox avatars to one skeleton with fingers and face bones, 3 levels of detail each, 2K atlases | `characters/build_people.py` (see its header), then `characters/textures.mjs` for the WebP sizes of each quality class and `oujda/compress.mjs` | `public/models/people/<name>.glb`, `<name>_{c,n}<size>.webp` |
 | People: 89 motion capture clips with fingers | `characters/build_clips.py` (see its header; the armed stance is taken over from the existing `clips.bin`) | `public/models/people/clips.bin` |
@@ -600,7 +641,7 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 `oujda/stadium.py` holds the Stade d'Honneur, measured from aerial photographs; missing streets of houses are filled in along the real street grid.
 The bridge between Solaris and Oujda, the coast, shop signs and building facades are invented; street layout, street names, building footprints and landmark positions come from the map data.
 
-URL switches: `?autostart=1`, `?city=solaris`, `?quality=software|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
+URL switches: `?autostart=1`, `?city=solaris`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
 Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts`
 ```
@@ -779,5 +820,5 @@ if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 63 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (181 KB)
+- omitted (budget): 67 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (184 KB)

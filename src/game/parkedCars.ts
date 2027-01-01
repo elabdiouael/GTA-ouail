@@ -14,7 +14,7 @@ export class ParkedCars {
   private grid = new Map<number, ParkedCar[]>();
   private constructor(private city: OujdaCity) {}
 
-  static async load(world: OujdaWorld, city: OujdaCity, lowEnd: boolean): Promise<ParkedCars> {
+  static async load(world: OujdaWorld, city: OujdaCity, radius: number): Promise<ParkedCars> {
     const models = await loadParkedModels(), self = new ParkedCars(city);
     const rnd = (i: number) => { const v = Math.sin(i * 127.1 + 3.7) * 43758.5453; return v - Math.floor(v); };
     const total = MIX.reduce((a, m) => a + m[2], 0), rows: Float32Array[][] = MIX.map(() => []), c = new THREE.Color();
@@ -34,7 +34,7 @@ export class ParkedCars {
     });
     const paint = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.35, roughness: 0.32, envMapIntensity: 1.2, side: THREE.DoubleSide, name: 'parked_paint' }), rest = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.15, roughness: 0.45, side: THREE.DoubleSide, name: 'parked_rest' });
     MIX.forEach(([name], t) => {
-      const m = models.get(name)!, kind = city.addKind([{ geometry: m.paint, material: paint }, { geometry: m.rest, material: rest, tint: false }], rows[t], lowEnd ? 70 : 170, lowEnd ? 24 : 110, true);
+      const m = models.get(name)!, kind = city.addKind([{ geometry: m.paint, material: paint }, { geometry: m.rest, material: rest, tint: false }], rows[t], radius, Math.round(radius * 0.65), true);
       for (const q of self.cars) if (q.kind === t) q.kind = kind + 1000;
     });
     for (const q of self.cars) q.kind -= 1000;

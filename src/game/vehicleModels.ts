@@ -1,6 +1,6 @@
 /**
  * Vehicles: Blender-built models (tools/vehicles) with live paint, lights, doors and wheels.
- * At load time every model is baked down to four meshes (paint, glass, solid, lamps) plus wheels, so traffic stays cheap to draw.
+ * At load time every model is baked down to four meshes (paint, glass, solid, lamps) plus wheels, so traffic stays cheap to draw; further away two meshes do.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -30,6 +30,8 @@ export interface VehicleRig {
   headlightBeams: THREE.Mesh[];
   contactShadow: THREE.Mesh;
   setDoorOpen: (openRatio: number) => void;
+  /** all parts, or the two-mesh version for cars down the road; and whether it still throws a shadow */
+  setDetail: (near: boolean, shadow: boolean) => void;
   dispose: () => void;
 }
 interface VehicleTextureBag { contactShadowMap: THREE.Texture }
@@ -73,7 +75,7 @@ const FILE: Partial<Record<VehicleBrand, string>> = { g63: 'suv' };
 // ---------------------------------------------------------------- baking
 const LAMPS = ['headlight', 'brake', 'reverse', 'blinker_l', 'blinker_r', 'siren_red', 'siren_blue', 'sign'];
 type Part = 'paint' | 'glass' | 'solid' | 'lamp';
-interface Baked { body: Partial<Record<Part, THREE.BufferGeometry>>; wheels: { geo: THREE.BufferGeometry; x: number; y: number; z: number; front: boolean }[]; door?: { parts: Partial<Record<Part, THREE.BufferGeometry>>; x: number; z: number }; hole?: THREE.BufferGeometry }
+interface Baked { body: Partial<Record<Part, THREE.BufferGeometry>>; wheels: { geo: THREE.BufferGeometry; x: number; y: number; z: number; front: boolean }[]; door?: { parts: Partial<Record<Part, THREE.BufferGeometry>>; x: number; z: number }; hole?: THREE.BufferGeometry; far?: THREE.BufferGeometry }
 
 class Soup {
   p: number[] = []; n: number[] = []; c: number[] = []; k: number[] = []; i: number[] = [];
@@ -99,6 +101,25 @@ class Soup {
 }
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const cache = new Map<string, Promise<Baked>>();
+/** Everything but the paint in one mesh, with plain cylinders for wheels: two draw calls for a car down the road. */
+function farModel(nodes: Map<string, Record<string, Soup>>, b: Baked): THREE.BufferGeometry {
+  const s = new Soup(), copy = (q: Soup | undefined, rough: number, metal: number | null, tint?: [number, number, number]) => {
+    if (!q) return; const at = s.p.length / 3;
+    for (let i = 0; i < q.p.length; i++) { s.p.push(q.p[i]); s.n.push(q.n[i]); s.c.push(tint ? tint[i % 3] : q.c[i]); }
+    for (let i = 0; i < q.k.length; i += 2) if (metal === null) s.k.push(q.k[i], q.k[i + 1]); else s.k.push(rough, metal);
+    for (const i of q.i) s.i.push(i + at);
+  }, body = nodes.get('body') ?? {};
+  copy(body.solid, 0, null); copy(body.glass, 0.06, 0.2, [0.012, 0.016, 0.022]); copy(body.lamp, 0.2, 0.1);
+  for (const w of b.wheels) {
+    const box = new THREE.Box3().setFromBufferAttribute(w.geo.attributes.position as THREE.BufferAttribute), r = box.max.y;
+    for (const [rad, wide, c] of [[r, 1, 0.018], [r * 0.62, 1.03, 0.30]] as const) {
+      const g = new THREE.CylinderGeometry(rad, rad, (box.max.x - box.min.x) * wide, 12).rotateZ(Math.PI / 2).translate(w.x, w.y, w.z), at = s.p.length / 3;
+      s.p.push(...g.attributes.position.array); s.n.push(...g.attributes.normal.array); for (let i = 0; i < g.attributes.position.count; i++) { s.c.push(c, c, c); s.k.push(c > 0.1 ? 0.35 : 0.9, c > 0.1 ? 0.8 : 0); }
+      for (const i of g.index!.array) s.i.push(i + at);
+    }
+  }
+  return s.build();
+}
 function loadBaked(file: string): Promise<Baked> {
   let p = cache.get(file);
   if (!p) {
@@ -119,6 +140,7 @@ function loadBaked(file: string): Promise<Baked> {
         else if (node === 'door') { const b = parts.paint.box(); out.door = { parts: Object.fromEntries(Object.entries(parts).map(([k, s]) => [k, s.build(b.max.x, 0, b.max.z)])), x: b.max.x, z: b.max.z }; }
         else out.hole = Object.values(parts)[0].build();
       }
+      out.far = farModel(nodes, out);
       return out;
     });
     p.catch(() => cache.delete(file)); cache.set(file, p);
@@ -347,6 +369,10 @@ function buildSculptedHelicopter(
   return { heliGroup, mainRotor, tailRotor };
 }
 
+let liteCars = false;
+/** weak cards get the 24,000 triangle Ferrari instead of the 360,000 one */
+export const setVehicleQuality = (lite: boolean) => { liteCars = lite; };
+
 export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures: VehicleTextureBag, castShadow = true): VehicleRig {
   const spec = VEHICLE_SPECS[brand], kit = sharedKit(), heli = spec.kind === 'helicopter', police = spec.kind === 'police' || spec.kind === 'swat' || brand === 'police_heli';
   const root = new THREE.Group(), bodyGroup = new THREE.Group(); root.add(bodyGroup);
@@ -364,7 +390,13 @@ export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures
     if (door) { door.rotation.y = k * 1.12; door.visible = k > 0.01; }
     if (hole) hole.visible = k > 0.01;
   };
+  let nearParts: THREE.Object3D[] = [], farPart: THREE.Object3D | undefined, paintMesh: THREE.Mesh | undefined, detail = true, shadows = true;
   const rig: VehicleRig = {
+    setDetail: (d, sh) => {
+      if (d === detail && sh === shadows && farPart?.visible === !d) return; detail = d; shadows = sh;
+      if (!farPart || !nearParts.length) return; farPart.visible = !d; for (const o of nearParts) o.visible = d;
+      farPart.castShadow = castShadow && sh; if (paintMesh) paintMesh.castShadow = castShadow && sh;
+    },
     root, bodyGroup, driverSeat, passengerSeat, wheels, frontSteerPivots, paintMat, headlightBeams, contactShadow, setDoorOpen,
     headlightMat: handle(0), brakeLightMat: handle(1), reverseLightMat: handle(2), blinkerLeftMat: handle(3), blinkerRightMat: handle(4),
     sirenRedMat: police ? handle(5) : undefined, sirenBlueMat: police ? handle(6) : undefined,
@@ -383,24 +415,34 @@ export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures
     const beam = new THREE.Mesh(kit.cone, kit.beam); beam.position.set(side * spec.halfW * 0.7, 0.05, spec.halfL); root.add(beam); headlightBeams.push(beam);
   }
   if (brand === 'ferrari') {
-    void instantiateVehicleGlb(['/models/vehicles/ferrari.glb'], spec.halfL * 2, colorHex, castShadow, Math.PI).then((a) => {
+    const put = (file: string, near: boolean) => instantiateVehicleGlb([`/models/vehicles/${file}.glb`], spec.halfL * 2, colorHex, castShadow, Math.PI).then((a) => {
       if (!a || disposed) return;
       const paint = new Set<THREE.Material>(a.paintMaterials);
-      a.scene.traverse((o) => { if (o instanceof THREE.Mesh && !Array.isArray(o.material) && paint.has(o.material)) o.material = paintMat; });
+      a.scene.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return; const body = !Array.isArray(o.material) && paint.has(o.material); if (body) o.material = paintMat;
+        o.castShadow = castShadow && (body || /tire/.test(o.name) || (!near && (o.geometry.boundingSphere ?? (o.geometry.computeBoundingSphere(), o.geometry.boundingSphere!)).radius > 0.4));   // the shell and the tyres make the whole shadow
+      });
       bodyGroup.add(a.scene); a.scene.updateMatrixWorld(true);
-      const holder = new THREE.Group(); root.add(holder);
-      for (const spin of a.wheels) { const pivot = spin.parent; if (!pivot) continue; holder.attach(pivot); wheels.push(spin); if (a.frontSteerPivots.includes(pivot as THREE.Group)) frontSteerPivots.push(pivot); }
+      if (!near) farPart = a.scene;
+      if (near) {
+        const holder = new THREE.Group(); root.add(holder);
+        for (const spin of a.wheels) { const pivot = spin.parent; if (!pivot) continue; holder.attach(pivot); wheels.push(spin); if (a.frontSteerPivots.includes(pivot as THREE.Group)) frontSteerPivots.push(pivot); }
+        nearParts = [a.scene, holder];
+      }
+      rig.setDetail(detail, shadows);
     });
+    if (liteCars) void put('ferrari_lite', true); else void Promise.all([put('ferrari', true), put('ferrari_lite', false)]);
     return rig;
   }
   void loadBaked(FILE[brand] ?? brand).then((b) => {
     if (disposed) return;
     const mats: Record<Part, THREE.Material> = { paint: paintMat, glass: kit.glass, solid: kit.solid, lamp: lampMat };
     const mesh = (g: THREE.BufferGeometry, part: Part) => { const m = new THREE.Mesh(g, mats[part]); m.castShadow = castShadow && (part === 'paint' || part === 'solid'); m.receiveShadow = part !== 'glass'; if (part === 'glass') m.renderOrder = 2; return m; };
-    for (const [k, g] of Object.entries(b.body)) bodyGroup.add(mesh(g, k as Part));
-    for (const w of b.wheels) { const pivot = new THREE.Group(), spin = mesh(w.geo, 'solid'); pivot.position.set(w.x, w.y, w.z); pivot.add(spin); root.add(pivot); wheels.push(spin); if (w.front) frontSteerPivots.push(pivot); }
+    const near: THREE.Object3D[] = []; for (const [k, g] of Object.entries(b.body)) { const m = mesh(g, k as Part); bodyGroup.add(m); if (k !== 'paint') near.push(m); else paintMesh = m; }
+    for (const w of b.wheels) { const pivot = new THREE.Group(), spin = mesh(w.geo, 'solid'); pivot.position.set(w.x, w.y, w.z); pivot.add(spin); root.add(pivot); wheels.push(spin); near.push(pivot); if (w.front) frontSteerPivots.push(pivot); }
     if (b.door) { door = new THREE.Group(); door.position.set(b.door.x, 0, b.door.z); for (const [k, g] of Object.entries(b.door.parts)) door.add(mesh(g, k as Part)); door.visible = false; bodyGroup.add(door); rig.driverDoorPivot = door; }
     if (b.hole) { hole = mesh(b.hole, 'solid'); hole.visible = false; bodyGroup.add(hole); }
+    const far = mesh(b.far!, 'solid'); far.visible = false; bodyGroup.add(far); nearParts = near; farPart = far; rig.setDetail(detail, shadows);
   }).catch((e) => console.warn('vehicle failed', brand, e));
   return rig;
 }

@@ -25,6 +25,7 @@ import { MotionBlurSpeedShader, buildHDRIEnvironment } from './shaders';
 import {
   REALISTIC_GRAPHICS_DEFAULTS,
   applySceneRealismPass,
+  applyShadowQuality,
   disposeRealismMaps,
   syncRealismGraphicsState,
 } from './realismPipeline';
@@ -56,8 +57,9 @@ import {
   stepWantedSystem,
 } from './physics';
 import { createProceduralTextures } from './textures';
-import { Activity, HumanoidRig, VehicleTransitionPhase, createHumanoidRig, preloadPeople } from './peopleRig';
-import { VEHICLE_SPECS, VehicleRig, createVehicleRig, preloadVehicles, setHeadlightBeams } from './vehicleModels';
+import { Activity, HumanoidRig, VehicleTransitionPhase, createHumanoidRig, preloadPeople, setPeopleQuality } from './peopleRig';
+import { QUALITY, Quality, detectQuality } from './quality';
+import { VEHICLE_SPECS, VehicleRig, createVehicleRig, preloadVehicles, setHeadlightBeams, setVehicleQuality } from './vehicleModels';
 import { RoadGraph, Route } from './oujda/roadGraph';
 import { loadOujdaWorld, onBridge, oujda, setOujda } from './oujda/oujdaWorld';
 import { OujdaCity } from './oujda/oujdaCity';
@@ -223,6 +225,7 @@ const _scale = new THREE.Vector3();
 const _gp = { x: 0, z: 0, dx: 0, dz: 0 };
 const _gp2 = { x: 0, z: 0, dx: 0, dz: 0 };
 const NEUTRAL_POSE = computeHumanoidPose({ locomotion: 'idle', stridePhase: 0, speedNorm: 0, turnRate: 0, breathTime: 0, aiming: false, recoil: 0, meleeProgress: 0, rollProgress: 0, landCompression: 0, verticalVelocity: 0 });
+const _look = { ...NEUTRAL_POSE };
 
 function lerpAngle(from: number, to: number, t: number): number {
   let diff = to - from;
@@ -238,13 +241,16 @@ export class Gta7GameEngine {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private isSoftwareGl: boolean;
+  private quality: Quality;
+  /** chosen by the player: the engine may lower the resolution, never the class */
+  private qualityFixed = false;
   private sound = new SoundEngine();
 
   private frameId = 0;
   private disposed = false;
   private pixelRatio = 1;
   private maxPixelRatio = 1;
-  private pace = { last: 0, sum: 0, n: 0, good: 0 };
+  private pace = { last: 0, sum: 0, n: 0, good: 0, bad: 0 };
   private lastTime = performance.now();
   private elapsed = 0;
   private hudEmitTimer = 0;
@@ -410,30 +416,24 @@ export class Gta7GameEngine {
 
     this.loadSavedProgress();
 
-    this.isSoftwareGl = (() => {
-      const forced = new URLSearchParams(window.location.search).get('quality'); // ?quality=high | low
-      if (forced === 'high' || forced === 'low') return forced === 'low';
-      const probe = document.createElement('canvas').getContext('webgl2');
-      if (!probe) return true;
-      const ext = probe.getExtension('WEBGL_debug_renderer_info');
-      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-      const gpu = String(probe.getParameter(param));
-      probe.getExtension('WEBGL_lose_context')?.loseContext();
-      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-    })();
+    const found = detectQuality(); this.quality = found.quality; this.qualityFixed = found.fixed;
+    console.info(`graphics: ${this.quality.tier}${found.fixed ? ' (chosen)' : ''} — ${found.gpu}`);
+    this.isSoftwareGl = this.quality.tier === 'software';
+    setPeopleQuality(this.quality.people); setVehicleQuality(this.quality.lite);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: this.quality.msaa && !this.quality.post,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.graphics.exposure;
-    this.maxPixelRatio = this.pixelRatio = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5);
+    this.maxPixelRatio = this.pixelRatio = this.ratioLimit(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = this.quality.shadow > 0;
+    this.renderer.shadowMap.type = this.quality.post ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -450,13 +450,13 @@ export class Gta7GameEngine {
     this.camera = new THREE.PerspectiveCamera(60, w / h, 0.3, 2400);
 
     this.textures = createProceduralTextures(this.renderer);
-    this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl);
+    this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl || this.quality.tier === 'low');
     this.world.applyGraphicsSettings(this.graphics);
-    applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.isSoftwareGl);
+    applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.quality);
     this.sunOffset.copy(this.world.sunLight.position);
     this.scene.add(this.world.waterMesh, this.guide.mesh);
 
-    if (!this.isSoftwareGl) {
+    if (this.quality.post) {
       this.composer = new EffectComposer(this.renderer);
       // ambient occlusion grounds every wall, kerb and shoe; it replaces the plain render pass
       const ao = new N8AOPass(this.scene, this.camera, w, h);
@@ -615,8 +615,8 @@ export class Gta7GameEngine {
     try {
       const world = await loadOujdaWorld(); report(0.2);
       if (this.disposed) return;
-      const city = await OujdaCity.load(world, this.renderer, this.isSoftwareGl, (f) => report(0.2 + 0.65 * f));
-      const parked = await ParkedCars.load(world, city, this.isSoftwareGl); report(0.92);
+      const city = await OujdaCity.load(world, this.renderer, this.quality, (f) => report(0.2 + 0.65 * f));
+      const parked = await ParkedCars.load(world, city, this.quality.parked); report(0.92);
       if (this.disposed) { city.dispose(); return; }
       const roads = addSolarisRoads(world.graph);
       world.graph.addEdge(roads.south, world.bridgeNode, [0, 288], { width: 14, speed: 17, name: 'Route de Saïdia', big: true });
@@ -812,7 +812,7 @@ export class Gta7GameEngine {
     });
     // everyday traffic: a pool of very different vehicles that is recycled around the player
     const mix: VehicleBrand[] = ['petit_taxi', 'hatch', 's600', 'scooter', 'grand_taxi', 'petit_taxi', 'van', 'hatch', 'g63', 'sedan', 'bus', 'petit_taxi', 'triporteur', 'hatch', 'pickup', 'grand_taxi', 'sedan', 'minibus', 'petit_taxi', 'scooter', 'truck', 'hatch', 'grand_taxi', 'petit_taxi', 'phantom', 'porsche', 'scooter', 'van', 'hatch', 'g63', 'triporteur', 'petit_taxi'];
-    mix.slice(0, this.isSoftwareGl ? 14 : mix.length).forEach((brand, i) => {
+    mix.slice(0, this.quality.traffic).forEach((brand, i) => {
       const v = this.addVehicle({ id: `traffic_${i}`, brand, x: 0, z: -600 - i * 8, heading: 0, traffic: true, pooled: true });
       this.seatDriver(v); this.vehicles.push(v);
     });
@@ -834,7 +834,7 @@ export class Gta7GameEngine {
       laserLine.visible = false; laserLine.frustumCulled = false; this.scene.add(laserLine);
     }
     const ped: PedEntity = {
-      id, rig, x, y, z, heading, speed: 1.15 + Math.random() * 0.5, stridePhase: Math.random() * 6, isPolice: !!o.police, isSwat: !!o.swat, fleeing: !!o.fleeing, hp, maxHp: hp,
+      id, rig, x, y, z, heading, speed: rig.pace, stridePhase: Math.random() * 6, isPolice: !!o.police, isSwat: !!o.swat, fleeing: !!o.fleeing, hp, maxHp: hp,
       koTimer: 0, knockdownProgress: 0, telegraphTimer: 0, fireCooldown: o.swat ? 0.85 : 1.2, strafeSign: this.peds.length % 2 ? -1 : 1, laserLine,
       track: null, side: 0, stayTimer: 0, stuckTime: 0, handsUpTimer: 0, cowerTimer: 0, baseActivity: 'none',
     };
@@ -843,8 +843,8 @@ export class Gta7GameEngine {
   }
 
   private spawnPedestrians() {
-    const n = this.isSoftwareGl ? 14 : 38;
-    for (let i = 0; i < n; i++) this.addPed(createHumanoidRig({}, this.textures.contactShadowMap, !this.isSoftwareGl && i < 20), `ped_${i}`, 0, -700, 0);
+    const n = this.quality.peds;
+    for (let i = 0; i < n; i++) this.addPed(createHumanoidRig({}, this.textures.contactShadowMap, true), `ped_${i}`, 0, -700, 0);
     for (let i = 0; i < 3; i++) { const rig = this.createLawOfficerRig(false, i); rig.setWeapon('pistol'); this.addPed(rig, `officer_${i}`, 0, -700, 0, { police: true }); }
   }
 
@@ -1028,7 +1028,7 @@ export class Gta7GameEngine {
     this.envTexture = nextEnv;
     this.scene.environment = nextEnv;
     void this.applyPanorama(tod);
-    applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.isSoftwareGl);
+    applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.quality);
     syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
     if (this.city) this.scene.add(this.city.group);
     this.worldClockMinutes =
@@ -1279,6 +1279,7 @@ export class Gta7GameEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.maxPixelRatio = this.ratioLimit(w, h); this.setRatio(Math.min(this.pixelRatio, this.maxPixelRatio));
     if (this.composer) {
       this.composer.setSize(w, h);
     }
@@ -1554,6 +1555,12 @@ export class Gta7GameEngine {
     this.city?.update(viewX, viewZ, this.elapsed);
     this.guide.update(this.gps, this.gameState !== 'title' && this.activeVehicle?.kind !== 'helicopter', this.elapsed);
 
+    for (const v of this.vehicles) {
+      const d = Math.hypot(v.x - this.camera.position.x, v.y - this.camera.position.y, v.z - this.camera.position.z);
+      v.rig.setDetail(v === this.activeVehicle || d < this.quality.cars, d < Math.min(70, this.quality.shadowArea));
+    }
+    // moving the shadow map with the player needs no redraw every frame: its matrix is stored together with it
+    this.renderer.shadowMap.needsUpdate = this.quality.shadow > 0 && (this.drawn++ % this.quality.shadowEvery === 0);
     if (this.composer) {
       if (this.bloomPass) this.bloomPass.enabled = this.graphics.bloom;
       if (this.bokehPass) {
@@ -1588,22 +1595,39 @@ export class Gta7GameEngine {
     }
   };
 
-  /** Trades resolution for smoothness: drops quickly below ~42 fps, climbs back slowly when there is room. */
+  private drawn = 0;
+  private ratioLimit(w: number, h: number) { return Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(this.quality.pixels / Math.max(1, w * h))); }
+
+  /** Trades resolution for smoothness: drops quickly below ~50 fps, climbs back slowly; when that is not enough the whole class steps down. */
   private keepPace() {
     const now = performance.now(), ms = now - this.pace.last, p = this.pace;
     p.last = now;
     if (ms > 250 || this.gameState !== 'playing') { p.sum = p.n = 0; return; }   // tab switch, menus
     p.sum += ms;
-    if (++p.n < 50) return;
+    if (++p.n < 45) return;
     const avg = p.sum / p.n; p.sum = p.n = 0;
-    p.good = avg < 17.5 ? p.good + 1 : 0;
-    let next = this.pixelRatio;
-    if (avg > 24) next = Math.max(0.6, this.pixelRatio * (avg > 40 ? 0.75 : 0.87));
-    else if (p.good >= 6) { next = Math.min(this.maxPixelRatio, this.pixelRatio * 1.1); p.good = 0; }
-    if (Math.abs(next - this.pixelRatio) < 0.02) return;
-    this.pixelRatio = next;
-    this.renderer.setPixelRatio(next);
-    this.composer?.setPixelRatio(next);
+    p.good = avg < 17.6 ? p.good + 1 : 0;
+    let next = this.pixelRatio; const floor = this.maxPixelRatio * this.quality.minRatio;
+    if (avg > 20) {
+      if (this.pixelRatio <= floor + 0.01 && avg > 23 && ++p.bad >= 3) { p.bad = 0; this.stepDown(); return; }
+      next = Math.max(floor, this.pixelRatio * (avg > 34 ? 0.75 : avg > 25 ? 0.86 : 0.93));
+    } else { p.bad = 0; if (p.good >= 7) { next = Math.min(this.maxPixelRatio, this.pixelRatio * 1.08); p.good = 0; } }
+    if (Math.abs(next - this.pixelRatio) < 0.015) return;
+    this.setRatio(next);
+  }
+  private setRatio(r: number) { this.pixelRatio = r; this.renderer.setPixelRatio(r); this.composer?.setPixelRatio(r); }
+
+  /** high -> medium -> low while playing. Textures stay, everything that costs time every frame shrinks. */
+  private stepDown() {
+    const t = this.quality.tier, next = t === 'high' ? 'medium' : t === 'medium' ? 'low' : null;
+    if (!next || this.qualityFixed) return;
+    this.quality = QUALITY[next]; console.info(`graphics: too slow, now ${next}`);
+    if (!this.quality.post && this.composer) { this.composer.dispose(); this.composer = null; this.bloomPass = null; this.bokehPass = null; this.motionBlurPass = null; }
+    setPeopleQuality(this.quality.people); applyShadowQuality(this.world.sunLight, this.quality); this.city?.setQuality(this.quality);
+    const extra = this.peds.filter((p) => p.id.startsWith('ped_')).sort((a, b) => Math.hypot(b.x - this.px, b.z - this.pz) - Math.hypot(a.x - this.px, a.z - this.pz));
+    for (const p of extra.slice(0, Math.max(0, extra.length - this.quality.peds))) { p.rig.dispose(); p.laserLine?.removeFromParent(); this.peds.splice(this.peds.indexOf(p), 1); }
+    this.maxPixelRatio = this.ratioLimit(this.container.clientWidth || window.innerWidth, this.container.clientHeight || window.innerHeight);
+    this.setRatio(this.maxPixelRatio);
   }
 
   private updateTitleFlyover(dt: number) {
@@ -3443,7 +3467,7 @@ export class Gta7GameEngine {
         else if (dist > 260 && !this.inView(v.x, v.z, v.y)) this.removeVehicle(v);
       } else if (v.id.startsWith('traffic_') && dist > 260) this.removeVehicle(v);
     }
-    const want = this.isSoftwareGl ? 14 : 32;
+    const want = this.quality.traffic;
     if (traffic < want && !fresh) {
       const brands: VehicleBrand[] = ['petit_taxi', 'hatch', 'sedan', 'grand_taxi', 'scooter', 'van', 'g63', 'pickup', 'triporteur', 'minibus', 'petit_taxi', 'hatch'];
       const v = this.addVehicle({ id: `traffic_${Date.now()}`, brand: brands[Math.floor(Math.random() * brands.length)], x: fx, z: fz + 5000, heading: 0, traffic: true, pooled: true });
@@ -3466,7 +3490,8 @@ export class Gta7GameEngine {
   }
 
   // ------------------------------------------------------------------ people
-  private talkSpot: { x: number; z: number; heading: number } | null = null;
+  private talkSpot: { x: number; z: number; heading: number; group: number } | null = null;
+  private talkGroups = 0;
 
   /** Puts somebody on a pavement near the player with something to do: walking, on the phone, chatting, sitting on a bench, leaning on a wall. */
   private placePed(p: PedEntity, fx: number, fz: number, minD: number, maxD: number, anyView: boolean) {
@@ -3475,7 +3500,7 @@ export class Gta7GameEngine {
     const put = (x: number, z: number, heading: number) => { p.x = x; p.z = z; p.y = groundHeightAt(x, z); p.heading = heading; };
     if (this.talkSpot && !p.isPolice) {
       const t = this.talkSpot; this.talkSpot = null;
-      if (Math.hypot(t.x - fx, t.z - fz) < maxD) { put(t.x, t.z, t.heading); p.baseActivity = 'talk'; p.stayTimer = 60; return; }
+      if (Math.hypot(t.x - fx, t.z - fz) < maxD) { put(t.x, t.z, t.heading); p.baseActivity = 'talk'; p.stayTimer = 60; p.rig.group = t.group; p.rig.turn = 1; return; }
     }
     const idle = !p.isPolice && Math.random() < 0.4, act = Math.random();
     if (idle && act < 0.22 && this.city) {
@@ -3487,15 +3512,16 @@ export class Gta7GameEngine {
       const d = id * 2 + (Math.random() < 0.5 ? 1 : 0), s = 3 + Math.random() * (e.len - 6), side = this.pedSide(id), q = g.sample(d, s, side, _gp), dist = Math.hypot(q.x - fx, q.z - fz);
       if (dist < minD || dist > maxD || (oujda && q.z > 600 && (oujda.solids.heightAt(q.x, q.z) > 0 || oujda.surfaceAt(q.x, q.z) === 'water'))) continue;
       if (!anyView && dist < 95 && this.inView(q.x, q.z, groundHeightAt(q.x, q.z))) continue;
+      if (idle && oujda && e.speed > 6 && q.z > 600 && oujda.surfaceAt(q.x, q.z) === 'road') continue;      // nobody chats in the middle of a crossing
       const along = Math.atan2(q.dx, q.dz), toRoad = Math.atan2(q.dz, -q.dx);
       put(q.x, q.z, along); p.side = side; p.track = { d, s, next: -1 };
       if (!idle) { p.baseActivity = act < 0.12 ? 'phone' : act < 0.22 ? 'call' : act < 0.36 && !p.isPolice ? 'carry' : 'none'; return; }
       p.stayTimer = 30 + Math.random() * 60;
       if (act < 0.5 && oujda && q.z > 600) {                               // back against a wall
         const wx = -Math.sin(toRoad), wz = -Math.cos(toRoad);
-        for (let m = 0.4; m < 6; m += 0.2) if (oujda.solids.heightAt(p.x + wx * m, p.z + wz * m) > 2.2) { put(p.x + wx * (m - 0.32), p.z + wz * (m - 0.32), toRoad); p.baseActivity = 'lean'; return; }
+        for (let m = 0.5; m < 6; m += 0.05) if (oujda.solids.heightAt(p.x + wx * m, p.z + wz * m) > 2.2) { put(p.x + wx * (m - 0.5), p.z + wz * (m - 0.5), toRoad); p.baseActivity = 'lean'; return; }
       }
-      if (act < 0.8) { p.heading = along + Math.PI / 2; p.baseActivity = 'talk'; this.talkSpot = { x: p.x + Math.sin(p.heading) * 1.05, z: p.z + Math.cos(p.heading) * 1.05, heading: p.heading + Math.PI }; return; }
+      if (act < 0.8) { p.heading = along + Math.PI / 2; p.baseActivity = 'talk'; this.talkSpot = { x: p.x + Math.sin(p.heading) * 1.05, z: p.z + Math.cos(p.heading) * 1.05, heading: p.heading + Math.PI, group: ++this.talkGroups }; p.rig.group = this.talkGroups; p.rig.turn = 0; return; }
       p.heading = toRoad; p.baseActivity = act < 0.88 ? 'phone' : act < 0.95 ? 'call' : 'dance'; return;
     }
   }
@@ -3512,6 +3538,25 @@ export class Gta7GameEngine {
     if (p.isPolice || p.fleeing || p.cowerTimer > 0 || p.koTimer > 0) return;
     p.stayTimer = 0; p.baseActivity = 'none'; p.handsUpTimer = 0; p.track = null;
     if (Math.random() < 0.3) p.cowerTimer = 5 + Math.random() * 5; else p.fleeing = true;
+  }
+
+  private readonly _room = { turn: 0, pace: 1, px: 0, pz: 0 };
+  /** People step aside for each other (to the right when it is head-on), slow down behind slower ones and never walk through anybody. */
+  private makeWay(p: PedEntity, want: number, speed: number) {
+    const r = this._room, fx = Math.sin(want), fz = Math.cos(want), reach = 1.3 + speed * 0.9; r.turn = 0; r.pace = 1; r.px = 0; r.pz = 0;
+    const meet = (x: number, z: number, y: number, heading: number, moving: boolean) => {
+      const dx = x - p.x, dz = z - p.z; if (Math.abs(dx) > reach || Math.abs(dz) > reach || Math.abs(y - p.y) > 1.5) return;
+      const d = Math.hypot(dx, dz) || 0.01, ahead = dx * fx + dz * fz, left = dx * fz - dz * fx;      // left > 0: the other one stands on the left
+      if (d < 0.62) { r.px -= (dx / d) * (0.62 - d); r.pz -= (dz / d) * (0.62 - d); }
+      if (ahead < 0.15 || d > reach || Math.abs(left) > 0.75) return;
+      const near = 1 - d / reach, same = moving && Math.cos(heading - want) > 0.5;
+      r.turn += (left < -0.12 ? 1 : -1) * near * (0.75 - Math.abs(left)) * 1.5;
+      if (same && d < 1.3) r.pace = Math.min(r.pace, 0.72);
+    };
+    for (const q of this.peds) if (q !== p && q.koTimer <= 0) meet(q.x, q.z, q.y, q.heading, q.stayTimer <= 0);
+    if (!this.activeVehicle) meet(this.px, this.pz, this.py, this.pHeading, Math.hypot(this.pvx, this.pvz) > 0.5);
+    r.turn = Math.max(-0.9, Math.min(0.9, r.turn));
+    return r;
   }
 
   private stepBystander(p: PedEntity, dt: number, distPlayer: number, focusX: number, focusZ: number) {
@@ -3551,10 +3596,13 @@ export class Gta7GameEngine {
       }
     }
     if (activity !== 'none' && speed === 0 && activity !== 'handsup') want = p.heading;
+    const room = speed > 0 && distPlayer < 60 ? this.makeWay(p, want, speed) : null;
+    if (room) { want += room.turn; speed *= room.pace; }
     p.heading = speed > 3 ? want : lerpAngle(p.heading, want, 1 - Math.exp(-6 * dt));
     if (speed > 0) {
       const bx = p.x, bz = p.z;
       p.x += Math.sin(p.heading) * speed * dt; p.z += Math.cos(p.heading) * speed * dt;
+      if (room) { const k = Math.min(1, 5 * dt); p.x += room.px * k; p.z += room.pz * k; }
       const c = this.hitWorld(p.x, p.z, 0.36, 0, 0, p.y);
       if (c.hit) {
         p.x = c.x; p.z = c.z;
@@ -3573,14 +3621,20 @@ export class Gta7GameEngine {
 
   private posePed(p: PedEntity, locomotion: LocomotionState, speed: number, dt: number, dist: number) {
     p.rig.root.visible = dist < 135;
+    const d = p.heading - p.rig.root.rotation.y, turn = Math.max(-3, Math.min(3, Math.atan2(Math.sin(d), Math.cos(d)) / Math.max(dt, 0.004)));
     p.rig.root.position.set(p.x, p.y, p.z); p.rig.root.rotation.y = p.heading;
     if (dist > 135) return;
     const every = dist > 80 ? 4 : dist > 42 ? 2 : 1;                         // far people animate at a lower rate
     p.stridePhase += dt;
     this.pedFrame = (this.pedFrame + 1) % 4096;
     if (every > 1 && this.pedFrame % every !== 0) return;
-    p.rig.setMotionContext({ locomotion, horizSpeed: speed, forwardNorm: 1, strafeNorm: 0, turnRate: 0, accelLean: 0, aiming: false, crouching: false, recoil: 0, verticalVelocity: 0, rollProgress: 0, slideProgress: 0, vaultProgress: 0, knockdownProgress: 0 });
-    p.rig.applyPose(NEUTRAL_POSE, Math.min(0.12, p.stridePhase)); p.stridePhase = 0;
+    p.rig.setMotionContext({ locomotion, horizSpeed: speed, forwardNorm: 1, strafeNorm: 0, turnRate: turn, accelLean: 0, aiming: false, crouching: false, recoil: 0, verticalVelocity: 0, rollProgress: 0, slideProgress: 0, vaultProgress: 0, knockdownProgress: 0 });
+    // somebody passing close by is worth a glance
+    _look.headYaw = 0;
+    if (dist < 5.5 && !p.fleeing && p.rig.activity !== 'talk' && p.rig.activity !== 'phone') {
+      const a = Math.atan2(this.px - p.x, this.pz - p.z) - p.heading, yaw = Math.atan2(Math.sin(a), Math.cos(a)); if (Math.abs(yaw) < 1.5) _look.headYaw = Math.max(-0.85, Math.min(0.85, yaw));
+    }
+    p.rig.applyPose(_look, Math.min(0.12, p.stridePhase)); p.stridePhase = 0;
   }
   private pedFrame = 0;
 

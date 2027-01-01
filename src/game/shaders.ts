@@ -274,6 +274,8 @@ export function createVolumetricBeamMaterial(colorHex: number, opacity: number):
         float verticalFade = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
         float alpha = edge * verticalFade * uOpacity;
         gl_FragColor = vec4(uColor, alpha);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });

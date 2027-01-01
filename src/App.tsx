@@ -4,6 +4,7 @@ import { REALISTIC_GRAPHICS_DEFAULTS } from './game/realismPipeline';
 import { HudSnapshot } from './game/types';
 import { TitleScreen } from './components/TitleScreen';
 import { GameHud } from './components/GameHud';
+import { NoWebGl, hasWebGl } from './components/NoWebGl';
 import { StatusModal } from './components/StatusModal';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -75,6 +76,7 @@ export default function App() {
   const engineRef = useRef<Gta7GameEngine | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [graphicsOpen, setGraphicsOpen] = useState(false);
+  const [failed, setFailed] = useState(() => !hasWebGl());
   const [modalTab, setModalTab] = useState<'gps' | 'mechanic' | 'controls'>('gps');
 
   useEffect(() => {
@@ -89,18 +91,19 @@ export default function App() {
 
   useEffect(() => {
     const container = mountRef.current;
-    if (!container) return;
+    if (!container || failed) return;
 
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart') === '1';
 
-    const engine = new Gta7GameEngine(
-      container,
-      (snapshot) => {
-        setHud(snapshot);
-      },
-      autostart
-    );
+    let engine: Gta7GameEngine;
+    try {
+      engine = new Gta7GameEngine(container, setHud, autostart);
+    } catch (e) {
+      console.error('the 3D engine could not start', e);
+      setFailed(true);
+      return;
+    }
     engineRef.current = engine;
     if (import.meta.env.DEV) (window as unknown as { __game: Gta7GameEngine }).__game = engine; // for automated checks
 
@@ -108,7 +111,9 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, []);
+  }, [failed]);
+
+  if (failed) return <NoWebGl />;
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#0b0e14]">

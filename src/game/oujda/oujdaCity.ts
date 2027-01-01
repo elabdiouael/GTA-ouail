@@ -3,17 +3,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OujdaWorld, fetchBin } from './oujdaWorld';
-import { createCityDepthMaterial, createCityMaterial, loadCityTextures } from './cityMaterial';
+import { createCityDepthMaterial, createCityMaterial, loadCityTextures, setCityDetail } from './cityMaterial';
 import { LawnField } from './lawnField';
+import type { Quality } from '../quality';
 
 const TILE = 264;
-
-/** 1024 px layers need about half a gigabyte of video memory; laptops with shared memory get 512. */
-function textureSize(renderer: THREE.WebGLRenderer): number {
-  const gl = renderer.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
-  const name = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
-  return /nvidia|geforce|rtx|radeon rx|apple m|arc\(tm\) a|swiftshader/i.test(name) ? 1024 : 512;
-}
 
 interface Kind { parts: THREE.InstancedMesh[]; items: Map<number, Float32Array[]>; radius: number; max: number }
 
@@ -23,6 +17,7 @@ export class OujdaCity {
   /** direction towards the sun, for the relief shadows */
   readonly sun = { value: new THREE.Vector3(0.4, 0.8, 0.4) };
   private lawn: LawnField | null = null;
+  private material: THREE.Material | null = null;
   readyDetail = false;
   /** [x, y, z, yaw] of every bench, for people who want to sit */
   benches: number[][] = [];
@@ -35,7 +30,7 @@ export class OujdaCity {
   private lightMat = new THREE.MeshStandardMaterial({ color: 0xfff0d0, emissive: 0xffc070, emissiveIntensity: 0.05 });
   private leafMat: THREE.MeshStandardMaterial | null = null;
 
-  constructor(readonly world: OujdaWorld, private lowEnd: boolean) {
+  constructor(readonly world: OujdaWorld, private q: Quality) {
     this.group.name = 'oujda';
     const c = document.createElement('canvas'); c.width = c.height = 128;
     const g = c.getContext('2d')!, gr = g.createRadialGradient(64, 64, 2, 64, 64, 64);
@@ -44,17 +39,17 @@ export class OujdaCity {
     this.lampGlow = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0, fog: true, polygonOffset: true, polygonOffsetFactor: -4 });
   }
 
-  static async load(world: OujdaWorld, renderer: THREE.WebGLRenderer, lowEnd: boolean, onProgress?: (f: number) => void, base = '/world/oujda/'): Promise<OujdaCity> {
-    const city = new OujdaCity(world, lowEnd);
+  static async load(world: OujdaWorld, renderer: THREE.WebGLRenderer, q: Quality, onProgress?: (f: number) => void, base = '/world/oujda/'): Promise<OujdaCity> {
+    const city = new OujdaCity(world, q), lowEnd = q.tier === 'software';
     let done = 0; const step = <T,>(p: Promise<T>) => p.then((v) => { onProgress?.(++done / 4); return v; });
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), aniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), aniso = Math.min(q.anisotropy, renderer.capabilities.getMaxAnisotropy());
     const glb = (n: string) => fetchBin(base + n).then((b) => loader.parseAsync(b, ''));
     const detail = lowEnd ? null : fetchBin(base + 'detail.bin');
-    const [core, props, tex] = await Promise.all([step(glb('city.bin')), step(glb('props.bin')), step(loadCityTextures(base, aniso, lowEnd ? 256 : textureSize(renderer)))]);
-    const mat = createCityMaterial(tex, { night: city.night, sun: city.sun }, !lowEnd), depth = lowEnd ? undefined : createCityDepthMaterial(tex);
-    city.addTiles(core.scene, mat, false);
+    const [core, props, tex] = await Promise.all([step(glb('city.bin')), step(glb('props.bin')), step(loadCityTextures(base, aniso, q.layers))]);
+    const mat = createCityMaterial(tex, { night: city.night, sun: city.sun }, q.relief, q.lite), depth = lowEnd ? undefined : createCityDepthMaterial(tex);
+    city.material = mat; city.addTiles(core.scene, mat, false);
     city.buildProps(props.scene);
-    if (!lowEnd) { city.lawn = new LawnField(world, city.sun); city.group.add(city.lawn.mesh); }
+    if (q.lawn) { city.lawn = new LawnField(world, city.sun); city.group.add(city.lawn.mesh); }
     onProgress?.(1);
     detail?.then((b) => loader.parseAsync(b, '')).then((d) => { city.addTiles(d.scene, mat, true, depth); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
     return city;
@@ -80,7 +75,7 @@ export class OujdaCity {
     for (const it of items) { const k = (Math.floor(it[0] / 64) + 512) * 1024 + Math.floor(it[2] / 64) + 512, l = map.get(k), v = it instanceof Float32Array ? it : new Float32Array(it); if (l) l.push(v); else map.set(k, [v]); }
     const parts = meshes.map(({ geometry, material, shadow, tint }) => {
       const im = new THREE.InstancedMesh(geometry, material, max);
-      im.count = 0; im.frustumCulled = false; im.castShadow = shadow !== false && !this.lowEnd; im.receiveShadow = true; im.raycast = () => {};
+      im.count = 0; im.frustumCulled = false; im.castShadow = shadow !== false && this.q.shadow > 0; im.receiveShadow = true; im.raycast = () => {};
       if (colour && tint !== false) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3).fill(1), 3);
       this.group.add(im);
       return im;
@@ -108,7 +103,7 @@ export class OujdaCity {
         let material: THREE.Material = solid;
         if (n === 'light') material = this.lightMat;
         if (n === 'leaf') {
-          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.36, side: THREE.DoubleSide, roughness: 0.72 });
+          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.36, side: THREE.DoubleSide, roughness: 0.95, envMapIntensity: 0.55 });
             if (this.leafMat.map) this.leafMat.map.anisotropy = 4;
             // branches between the camera and the player dissolve instead of filling the screen
             this.leafMat.onBeforeCompile = (sh) => {
@@ -129,13 +124,13 @@ export class OujdaCity {
       return out;
     };
     const rnd = (i: number) => { const v = Math.sin(i * 12.9898) * 43758.5453; return v - Math.floor(v); };
-    const max = this.lowEnd ? 90 : 420, r = this.lowEnd ? 110 : 270;
+    const r = this.q.props, max = Math.round(r * 1.5);
     ['ficus', 'palm', 'olive'].forEach((n, t) => this.addKind(get(n), f.trees.filter((q) => q[2] === t).map((q, i) => { const v = 0.85 + rnd(i) * 0.3; return [q[0], H(q[0], q[1]), q[1], rnd(i + 9) * 6.28, q[3], v, v, v * 0.95]; }), r, max, true));
     const lamps = f.lamps.map(([x, z, h]) => [x, H(x, z), z, -h, 1]);
     for (let z = 300; z < 645; z += 24) for (const s of [1, -1]) lamps.push([s * 8.7, H(s * 8.7, z), z, s > 0 ? Math.PI : 0, 1]);
-    this.addKind(get('lamp'), lamps, this.lowEnd ? 90 : 210, this.lowEnd ? 60 : 260);
+    this.addKind(get('lamp'), lamps, r * 0.8, r);
     const pool = new THREE.PlaneGeometry(15, 15).rotateX(-Math.PI / 2).translate(1.8, 0.09, 0);
-    this.addKind([{ geometry: pool, material: this.lampGlow, shadow: false }], lamps, 190, 220);
+    this.addKind([{ geometry: pool, material: this.lampGlow, shadow: false }], lamps, r * 0.7, Math.round(r * 0.8));
     this.addKind(get('stop'), f.stops.map(([x, z]) => { const e = this.world.graph.nearest(x, z, 40); return [x, H(x, z), z, e ? Math.atan2(e.x - x, e.z - z) : 0, 1]; }), 220, 8);
     // benches along parks, market carts around the souks, bins on back streets
     const carts: number[][] = [], bins: number[][] = [], benches: number[][] = [];
@@ -163,6 +158,12 @@ export class OujdaCity {
     this.group.add(this.bulbs);
   }
 
+  /** A weaker class while playing: draws less far; textures stay as they were loaded. */
+  setQuality(q: Quality) {
+    this.q = q; this.lastX = 1e9; if (this.lawn) this.lawn.mesh.visible = q.lawn;
+    if (this.material) setCityDetail(this.material, q.relief, q.lite);
+  }
+
   setNight(k: number) { this.night.value = k; this.lampGlow.opacity = k * 0.8; this.lightMat.emissiveIntensity = 0.05 + k * 3; }
 
   update(x: number, z: number, time: number) {
@@ -181,7 +182,7 @@ export class OujdaCity {
     this.lawn?.update(x, z, time);
     if (Math.hypot(x - this.lastX, z - this.lastZ) < 18) return;
     this.lastX = x; this.lastZ = z;
-    for (const t of this.tiles) { const d = Math.max(Math.abs(t.x - x), Math.abs(t.z - z)) - TILE / 2; t.mesh.visible = d < (t.detail ? 170 : this.lowEnd ? 520 : 1500); }
+    for (const t of this.tiles) { const d = Math.max(Math.abs(t.x - x), Math.abs(t.z - z)) - TILE / 2; t.mesh.visible = d < (t.detail ? this.q.detail : this.q.blocks); }
     for (const k of this.kinds) this.fill(k, x, z);
   }
   /** Rebuilds one instanced kind after an item changed (scale 0 = hidden). */

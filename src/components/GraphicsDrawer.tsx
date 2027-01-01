@@ -1,4 +1,5 @@
 import { Sliders, X } from 'lucide-react';
+import { QualityChoice, saveChoice, savedChoice } from '../game/quality';
 import { GraphicsSettings } from '../game/types';
 
 interface GraphicsDrawerProps {
@@ -11,6 +12,8 @@ interface GraphicsDrawerProps {
   onSetSensitivity: (value: number) => void;
   onToggleMouseAim: () => void;
 }
+
+const CHOICES: QualityChoice[] = ['auto', 'low', 'medium', 'high'];
 
 const TOGGLES: { key: keyof Omit<GraphicsSettings, 'exposure'>; label: string; desc: string }[] = [
   { key: 'interiorMapping', label: '3D Interior Mapping', desc: 'Parallax virtual rooms inside skyscrapers' },
@@ -33,6 +36,7 @@ export function GraphicsDrawer({
   onToggleMouseAim,
 }: GraphicsDrawerProps) {
   if (!open) return null;
+  const chosen = savedChoice();
 
   return (
     <div
@@ -59,6 +63,33 @@ export function GraphicsDrawer({
       </div>
 
       <div className="p-3 space-y-2">
+        <div className="pb-2 border-b border-white/12">
+          <div className="text-xs font-semibold text-white leading-tight">Graphics quality</div>
+          <div className="text-[10px] text-slate-400 mb-1.5">Auto picks for your graphics card · changing it reloads the game</div>
+          <div className="grid grid-cols-4 gap-1" role="group" aria-label="Graphics quality">
+            {CHOICES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                tabIndex={-1}
+                aria-pressed={chosen === c}
+                onClick={() => {
+                  if (c === chosen) return;
+                  saveChoice(c);
+                  const url = new URL(window.location.href); // an old ?quality= must not win over this choice
+                  url.searchParams.delete('quality');
+                  window.location.replace(url);
+                }}
+                className={`py-1.5 text-[11px] font-bold capitalize cursor-pointer transition-colors ${
+                  chosen === c ? 'bg-amber-500 text-[#0b0e14]' : 'bg-white/[0.05] hover:bg-white/[0.12] text-slate-200 border border-white/10'
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Player Aim Sensitivity & [J] Mouse Screen Lock */}
         <div className="pb-2 border-b border-white/12 space-y-2">
           <button

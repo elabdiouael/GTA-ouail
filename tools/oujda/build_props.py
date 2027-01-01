@@ -16,8 +16,8 @@ def twig(x, y, t, l, depth):
         if depth < 2 and k > 1 and k % 3 == 0: twig(px_, py_, t + rng.choice((-1, 1)) * rng.uniform(.5, 1.0), l * .55, depth + 1)
         for sg in (1, -1):
             v = rng.uniform(.62, 1.22); h = rng.uniform(-10, 14)
-            if k > 1 and rng.random() < .9: blade(px_, py_, t + sg * rng.uniform(.5, 1.15), rng.uniform(88, 138), rng.uniform(19, 28), ((84 + h) * v, (116 + h * .5) * v, 44 * v))
-for k in range(15): a = k / 15 * 6.283 + rng.uniform(-.15, .15); twig(1024 + 60 * math.cos(a), 1024 + 60 * math.sin(a), a, rng.uniform(640, 860), 0)
+            if k > 1 and rng.random() < .82: blade(px_, py_, t + sg * rng.uniform(.5, 1.15), rng.uniform(104, 160), rng.uniform(22, 32), ((74 + h) * v, (118 + h * .5) * v, 36 * v))
+for k in range(11): a = k / 11 * 6.283 + rng.uniform(-.15, .15); twig(1024 + 60 * math.cos(a), 1024 + 60 * math.sin(a), a, rng.uniform(640, 860), 0)
 d.line([(S + 1024, 0), (S + 1024, S)], fill=(128, 124, 74, 255), width=30)
 for k in range(74):
     y = 26 + k * 26.5; L = 880 * math.sin(math.pi * (k + 6) / 86) ** .6
@@ -63,16 +63,25 @@ def crown(m, c, rx, ry, clumps, per, size, tint):             # many small clump
     for k in range(clumps):
         t = k * 2.4 + rng.uniform(-.3, .3); u = 1 - 1.55 * (k + .5) / clumps; q = math.sqrt(max(0, 1 - u * u)); r = rng.uniform(.58, .82); p = (c[0] + rx * r * q * math.cos(t), c[1] + ry * r * u, c[2] + rx * r * q * math.sin(t)); w = rng.uniform(.82, 1.12)
         m.tube([(0, c[1] - ry * 1.0, 0), (p[0] * .5, (c[1] - ry * 1.0 + p[1]) / 2 + .1, p[2] * .5), p], [.075, .04, .015], BARK, 4, 0, False); m.cards(p, rx * .44, ry * .46, per, size, tuple(v * w * (.86 + .14 * u) for v in tint))
-m = M("ficus"); m.tube([(0, 0, 0), (.02, .25, 0), (.03, 1.2, 0), (0, 2.6, .05)], [.27, .2, .16, .13], BARK, 9); crown(m, (0, 4.0, 0), 2.15, 1.6, 17, 9, 1.35, (1, 1, .95)); m.build()
-m = M("olive"); m.tube([(0, 0, 0), (.04, .22, 0), (.15, .8, .05), (-.05, 1.75, 0)], [.42, .31, .22, .16], (.40, .36, .32), 9); crown(m, (0, 2.9, 0), 2.0, 1.2, 14, 8, 1.15, (.98, .98, 1.25)); m.build()
+m = M("ficus"); m.tube([(0, 0, 0), (.02, .25, 0), (.03, 1.2, 0), (0, 2.6, .05)], [.27, .2, .16, .13], BARK, 9); crown(m, (0, 4.0, 0), 2.15, 1.6, 26, 10, 1.12, (1, 1, .95)); m.build()
+m = M("olive"); m.tube([(0, 0, 0), (.04, .22, 0), (.15, .8, .05), (-.05, 1.75, 0)], [.42, .31, .22, .16], (.40, .36, .32), 9); crown(m, (0, 2.9, 0), 2.0, 1.2, 21, 9, .98, (1.0, .98, 1.35)); m.build()
 G = (.16, .19, .20)
 m = M("lamp"); m.tube([(0, 0, 0), (0, .9, 0)], [.13, .1], G, 8); m.tube([(0, .9, 0), (0, 7.0, 0), (.25, 7.5, 0), (1.6, 7.75, 0)], [.07, .055, .05, .04], G, 7); m.box(1.75, 7.68, 0, .75, .12, .28, (.2, .22, .23)); m.box(1.78, 7.65, 0, .6, .03, .2, (1, .9, .7), 2); m.build()
 m = M("signal"); m.tube([(0, 0, 0), (0, 3.4, 0)], [.07, .06], (.24, .26, .26), 7); m.box(0, 2.35, .14, .34, 1.02, .22, (.07, .08, .08)); m.box(0, 2.3, .02, .5, 1.12, .03, (.85, .85, .82)); [m.box(0, 2.62 + k * .3 - .1 + .02, .27, .02, .02, .02, (.1, .1, .1)) for k in range(3)]; m.build()
 m = M("bench"); [m.box(0, .42, -.18 + i * .15, 1.8, .05, .12, (.45, .29, .17)) for i in range(4)]; [m.box(0, .62 + i * .17, -.29, 1.8, .12, .04, (.45, .29, .17)) for i in range(2)]; [m.box(x, 0, 0, .07, .45, .5, G) for x in (-.75, .75)]; [m.box(x, .42, -.27, .06, .5, .05, G) for x in (-.75, .75)]; m.build()
 m = M("stop"); m.box(0, 2.45, 0, 4.2, .1, 1.6, (.15, .30, .42)); [m.box(x, 0, -.65, .08, 2.45, .08, G) for x in (-1.95, 0, 1.95)]; m.box(0, .5, -.68, 3.9, 1.8, .03, (.60, .72, .76)); m.box(-.3, .45, -.3, 2.6, .06, .4, (.7, .7, .7)); m.box(2.0, .3, .1, .08, 1.9, 1.1, (.86, .52, .22)); m.build()
 m = M("cart"); m.box(0, .7, 0, 1.9, .12, 1.0, (.42, .27, .15)); [m.tube([(x, .35, z - .04), (x, .35, z + .04)], [.35, .35], (.1, .1, .1), 12) for x in (-.6, .6) for z in (-.5, .5)]
-for i in range(6):
-    for j in range(3): m.box(-.75 + i * .3, .82, -.32 + j * .32, .26, .12 + .05 * ((i + j) % 3), .28, [(.95, .55, .12), (.85, .2, .14), (.95, .82, .25), (.35, .6, .2)][(i + j) % 4])
-[m.box(x, .7, z, .05, 1.5, .05, (.4, .3, .2)) for x in (-.9, .9) for z in (-.45, .45)]; [m.box(-.8 + i * .4, 2.2, 0, .4, .04, 1.4, (.80, .22, .16) if i % 2 else (.95, .93, .86)) for i in range(5)]; m.build()
+def fruit(m, x, y, z, r, c, n=5):
+    k = rng.uniform(.84, 1.12); c = tuple(min(1, v * k) for v in c); ring = lambda t: [((x + r * math.sin(t) * math.cos(a), y - r * math.cos(t), z + r * math.sin(t) * math.sin(a)), (math.sin(t) * math.cos(a), -math.cos(t), math.sin(t) * math.sin(a))) for a in np.linspace(0, 6.2832, n + 1)[:-1]]
+    R = [ring(t) for t in (1.1, 2.0, 3.0)]
+    for A, B in zip(R, R[1:]):
+        for i in range(n): j = (i + 1) % n; F = [A[j], A[i], B[i], B[j]]; m.q([f[0] for f in F], c, None, 0, [f[1] for f in F])
+GOODS = [(.95, .48, .08), (.80, .12, .10), (.93, .78, .18), (.34, .56, .16), (.42, .16, .34), (.90, .62, .30), (.62, .74, .26), (.86, .30, .12)]
+for i in range(4):                                          # shallow crates with a heap of fruit each
+    for j in range(2):
+        cx, cz = -.69 + i * .46, -.24 + j * .48; w = (.60, .46, .30); m.box(cx, .82, cz - .225, .44, .13, .02, w); m.box(cx, .82, cz + .225, .44, .13, .02, w); m.box(cx - .215, .82, cz, .02, .13, .45, w); m.box(cx + .215, .82, cz, .02, .13, .45, w); m.box(cx, .82, cz, .42, .05, .43, tuple(v * .5 for v in GOODS[i * 2 + j]))
+        for u in range(4):
+            for v in range(4): e = min(u, 3 - u, v, 3 - v); fruit(m, cx - .15 + u * .10 + rng.uniform(-.01, .01), .90 + e * .055 + rng.uniform(0, .015), cz - .16 + v * .105, .058, GOODS[i * 2 + j])
+[m.box(x, .7, z, .05, 1.5, .05, (.4, .3, .2)) for x in (-.9, .9) for z in (-.45, .45)]; [m.q(P[::o], tuple(v * (1 if o > 0 else .7) for v in ((.78, .20, .15) if i % 2 else (.94, .92, .85)))) for o in (1, -1) for i in range(5) for a, b in [(-1 + i * .4, -.6 + i * .4)] for P in ([(a, 2.05, .75), (b, 2.05, .75), (b, 2.36, 0), (a, 2.36, 0)], [(a, 2.36, 0), (b, 2.36, 0), (b, 2.05, -.75), (a, 2.05, -.75)], [(a, 1.90, .76), (b, 1.90, .76), (b, 2.05, .75), (a, 2.05, .75)], [(b, 1.90, -.76), (a, 1.90, -.76), (a, 2.05, -.75), (b, 2.05, -.75)])]; m.build()
 m = M("bin"); m.box(0, .12, 0, 1.3, 1.05, .85, (.13, .38, .22)); m.box(0, 1.17, 0, 1.36, .1, .9, (.10, .30, .18)); m.build()
 bpy.ops.export_scene.gltf(filepath=f"{WORK}/props_raw.glb", export_format="GLB", export_yup=True, export_vertex_color="ACTIVE", export_animations=False, export_image_format="WEBP")

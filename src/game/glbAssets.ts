@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
 export interface LoadedCharacterAsset {
@@ -58,6 +59,7 @@ function getGltfLoader(): GLTFLoader {
   const draco = new DRACOLoader();
   draco.setDecoderPath('/draco/');
   loader.setDRACOLoader(draco);
+  loader.setMeshoptDecoder(MeshoptDecoder);
   sharedLoader = loader;
   return loader;
 }
@@ -286,9 +288,8 @@ export async function instantiateVehicleGlb(
     color: 0x0c1524,
     metalness: 0.15,
     roughness: 0.04,
-    transmission: 0.55,
-    transparent: true,
-    opacity: 0.58,
+    transparent: true, // not `transmission`: that makes three.js draw the whole city twice
+    opacity: 0.62,
     clearcoat: 1.0,
     envMapIntensity: 1.85,
   });

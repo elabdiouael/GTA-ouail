@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
+import type { Quality } from './quality';
 import { GraphicsSettings } from './types';
 
 export const REALISTIC_GRAPHICS_DEFAULTS: GraphicsSettings = {
@@ -170,35 +171,30 @@ function isRoadSurfaceMesh(mesh: THREE.Mesh): boolean {
   );
 }
 
+export function applyShadowQuality(sunLight: THREE.DirectionalLight, q: Quality) {
+  sunLight.castShadow = q.shadow > 0;
+  if (!q.shadow) return;
+  sunLight.shadow.mapSize.set(q.shadow, q.shadow);
+  sunLight.shadow.bias = -0.00035;
+  sunLight.shadow.normalBias = 0.032 * Math.max(1, (q.shadowArea / 95) * (2048 / q.shadow));
+  const cam = sunLight.shadow.camera;
+  cam.left = cam.bottom = -q.shadowArea; cam.right = cam.top = q.shadowArea; cam.near = 1; cam.far = 360;
+  cam.updateProjectionMatrix();
+  sunLight.shadow.map?.dispose(); sunLight.shadow.map = null;
+}
+
 export function applySceneRealismPass(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
   sunLight: THREE.DirectionalLight,
   graphics: GraphicsSettings,
-  isSoftwareGl: boolean
+  quality: Quality
 ) {
-  const maxAniso = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+  const maxAniso = Math.min(quality.anisotropy, renderer.capabilities.getMaxAnisotropy());
   const asphaltMaps = getRealisticAsphaltMaps(maxAniso);
 
   // Crisp shadows without acne or washed-out edges
-  if (!isSoftwareGl) {
-    sunLight.castShadow = true;
-    sunLight.shadow.mapSize.set(2048, 2048);
-    sunLight.shadow.bias = -0.00035;
-    sunLight.shadow.normalBias = 0.032;
-    const cam = sunLight.shadow.camera;
-    cam.left = -95;
-    cam.right = 95;
-    cam.top = 95;
-    cam.bottom = -95;
-    cam.near = 1;
-    cam.far = 360;
-    cam.updateProjectionMatrix();
-    if (sunLight.shadow.map) {
-      sunLight.shadow.map.dispose();
-      sunLight.shadow.map = null;
-    }
-  }
+  applyShadowQuality(sunLight, quality);
 
   scene.traverse((obj) => {
     // 1. Neutralize harsh rectangular mirror planes cutting across the boulevard

@@ -183,6 +183,8 @@ export function buildOpenWorld(
         float sunDisc = smoothstep(0.9990, 0.9996, sunDot) * 9.0;
         col += sunColor * (sunGlow + sunHalo + sunDisc);
         gl_FragColor = vec4(col, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
     side: THREE.BackSide,
@@ -1879,9 +1881,9 @@ export function buildOpenWorld(
       sunLight.color.setHex(0x88b2f2);
       sunLight.intensity = 0.55;
       sunLight.position.set(-120, 150, -140);
-      hemiLight.color.setHex(0x3f64a1);
-      hemiLight.groundColor.setHex(0x1c2130);
-      hemiLight.intensity = 0.22;
+      hemiLight.color.setHex(0x8f8a92);
+      hemiLight.groundColor.setHex(0x6a5138);
+      hemiLight.intensity = 0.8;
       interiorUniforms.uNightGlow.value = 1.75;
       interiorUniforms.uSkyTint.value.setHex(0x38bdf8);
       sunBeamMat.uniforms.uColor.value.setHex(0x7dd3fc);

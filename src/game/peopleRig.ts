@@ -1,13 +1,15 @@
 /**
- * People: MakeHuman characters baked by tools/characters, driven by mocap clips (stand / walks / run / laugh / dance ...)
- * with procedural layers on top: two-bone IK for arms and legs, aiming, look-at, crouch, ragdoll-ish poses.
+ * People: Microsoft Rocketbox avatars (MIT) converted by tools/characters, moved by about ninety motion-capture takes
+ * (standing, fidgeting, talking, listening, phone, sitting, six walks, three runs ...) that also carry every finger.
+ * Procedural layers on top: two-bone IK for arms and legs, aiming, look-at, crouch, ragdoll-ish poses.
  *
- * All clips and characters share the same 22 body bone frames, so clip rotations apply directly to every body.
- * Fingers, eyes, lids, jaw and hair have their own bones and are animated in peopleDetail.ts.
+ * All clips and characters share the same bone frames (tools/characters/bones.py), so clip rotations apply directly to every body.
+ * Eyes, lids, jaw, lips and brows are animated in peopleDetail.ts, which also closes the hands around props.
  */
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { HAND, HandPose, PersonDetail } from './peopleDetail';
 import { HumanoidPose, LocomotionState, WeaponId } from './types';
@@ -22,9 +24,9 @@ export interface HumanoidMotionContext {
   vehicleTransition?: VehicleTransitionState | null;
 }
 /** What a bystander is busy with while standing or walking. */
-export type Activity = 'none' | 'phone' | 'call' | 'talk' | 'sit' | 'cower' | 'handsup' | 'dance' | 'lean' | 'carry';
+export type Activity = 'none' | 'phone' | 'call' | 'talk' | 'sit' | 'cower' | 'handsup' | 'dance' | 'lean' | 'carry' | 'clap' | 'wave';
 
-export const CIVILIANS = ['youssef', 'karim', 'hamid', 'said', 'brahim', 'haj', 'mbarek', 'amine', 'omar', 'fatima', 'khadija', 'salma', 'imane', 'nora', 'meryem'] as const;
+export const CIVILIANS = ['youssef', 'karim', 'fatima', 'said', 'salma', 'brahim', 'khadija', 'haj', 'imane', 'mbarek', 'nora', 'amine', 'meryem', 'omar', 'zineb', 'hamid', 'hanane', 'tarik', 'sara', 'driss', 'leila', 'mehdi', 'aicha', 'anas', 'hassan', 'ilyas', 'jamal', 'rachid', 'nabil', 'moussa', 'kamal'] as const;
 export type CastName = (typeof CIVILIANS)[number] | 'hero' | 'police' | 'policewoman' | 'swat';
 
 export interface HumanoidAppearance {
@@ -41,6 +43,10 @@ export interface HumanoidRig {
   contactShadow: THREE.Mesh;
   cast: CastName;
   activity: Activity;
+  /** people who talk to each other share `group`; `turn` tells them apart, so one speaks while the other listens */
+  group: number; turn: number;
+  /** comfortable walking speed, m/s */
+  readonly pace: number;
   setMotionContext: (ctx: HumanoidMotionContext) => void;
   applyPose: (pose: HumanoidPose, dt: number) => void;
   setSeatedPose: (steerAngle?: number, driver?: boolean) => void;
@@ -56,28 +62,105 @@ const BONES = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulde
 const PARENT = [-1, 0, 1, 2, 3, 4, 3, 6, 7, 8, 0, 10, 11, 12, 3, 14, 15, 16, 0, 18, 19, 20];
 const B = Object.fromEntries(BONES.map((b, i) => [b, i])) as Record<string, number>;
 const N = 22;
-const LEGS = new Set([0, 10, 11, 12, 13, 18, 19, 20, 21]);
+const FN = 30, ALL = N + FN;
+const FINGER_BONES = ['Left', 'Right'].flatMap((s) => ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'].flatMap((f) => [1, 2, 3].map((k) => `${s}Hand${f}${k}`)));
+const isLeg = (b: number) => b === 0 || (b >= 10 && b <= 13) || b >= 18 && b < N;
 
-interface Clip { fps: number; frames: number; q: Int16Array; h: Float32Array; dur: number; stride: number }
-export interface ClipSet { guard: Clip; stand: Clip; walk: Clip; walkf: Clip; walks: Clip; run: Clip; laugh: Clip; sit: Clip; dance: Clip }
+/** `stride`: distance covered by one loop and `low`: ankle height while standing, both in leg lengths; hips `h` too */
+export interface Clip { fps: number; frames: number; q: Int16Array; fingers: Int16Array | null; h: Float32Array; dur: number; stride: number; low: number }
+export type ClipSet = Record<string, Clip>;
+const FINGER_STEP = 3;
 export function parseClips(buf: ArrayBuffer): ClipSet {
   const n = new DataView(buf).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n)));
-  let o = 4 + n; const out: Record<string, Clip> = {};
-  for (const c of head.clips as { name: string; fps: number; frames: number; stride: number }[]) {
+  let o = 4 + n; const out: ClipSet = {};
+  for (const c of head.clips as { name: string; fps: number; frames: number; fingers: boolean; stride: number; low: number }[]) {
     const q = new Int16Array(buf.slice(o, o + c.frames * N * 8)); o += c.frames * N * 8;
     const h = new Float32Array(buf.slice(o, o + c.frames * 12)); o += c.frames * 12;
-    out[c.name.toLowerCase()] = { fps: c.fps, frames: c.frames, q, h, dur: Math.max(0.01, (c.frames - 1) / c.fps), stride: c.stride };
+    let fingers: Int16Array | null = null;
+    if (c.fingers) { const k = Math.ceil(c.frames / FINGER_STEP) * FN * 8; fingers = new Int16Array(buf.slice(o, o + k)); o += k; }
+    out[c.name] = { fps: c.fps, frames: c.frames, q, fingers, h, dur: Math.max(0.01, (c.frames - 1) / c.fps), stride: c.stride, low: c.low };
   }
-  return out as unknown as ClipSet;
+  return out;
 }
 let clipsPromise: Promise<ClipSet> | null = null;
 const loadClips = () => (clipsPromise ??= fetch(BASE + 'clips.bin').then((r) => { if (!r.ok) throw new Error('clips.bin'); return r.arrayBuffer(); }).then(parseClips));
-const models = new Map<string, Promise<THREE.Object3D>>();
+
+// ---------------------------------------------------------------- what people do with their bodies
+const pick = (g: string, ...n: string[]) => n.map((x) => `${g}_${x}`);
+const IDLE = ['idle_neutral_01', 'idle_neutral_03', 'idle_neutral_05', 'idle_neutral_07', 'idle_waiting_01'];
+const FIDGET = ['idle_look_around_01', 'idle_look_around_02', 'idle_scratch_head_01', 'idle_shake_arms_01', 'idle_touch_face_01', 'idle_stretch_arms_01', 'idle_nervous_01'];
+const POOLS: Record<string, string[]> = {
+  idle: IDLE, fidget: FIDGET,
+  talk: ['gestic_talk_neutral_01', 'gestic_talk_neutral_02', 'gestic_talk_neutral_03', 'gestic_talk_relaxed_01', 'gestic_talk_relaxed_02', 'gestic_talk_excited_01'],
+  listen: ['gestic_listen_neutral_01', 'gestic_listen_neutral_02', 'gestic_listen_relaxed_01', 'gestic_listen_accept_01'],
+  laugh: ['gestic_laugh_low', 'gestic_laugh_loud'], phone: ['cell_phone_textmessage'], call: ['cell_phone_talk_01'], carry: ['hold_bag_idle'],
+  sit: ['sit_chair_idle_neutral_01', 'sit_chair_idle_look_around', 'sit_chair_idle_waiting_01'], dance: ['dancing_neutral', 'dancing_cool'], cower: ['crouch_idle'], clap: ['claphands_01'], wave: ['wave_01'],
+};
+/** own walk of a person and its natural speed (m/s) for a leg of 0.79 m */
+const WALKS_M = [['walk_neutral_01', 1.0], ['walk_cool_01', 1.05], ['walk_neutral_02', 1.33], ['walk_neutral_02', 1.33], ['walk_fast_01', 1.5]] as const, WALKS_F = [['walk_neutral_01', 1.2], ['walk_neutral_02', 1.31], ['walk_neutral_02', 1.31], ['walk_fast_01', 1.52]] as const;
+
+/** Plays one take after another from a pool and cross-fades whenever it changes its mind. */
+class Player {
+  pool = ''; private cur: Clip | null = null; private prev: Clip | null = null; private t = 0; private pt = 0; private fade = 1; private left = 0; private last = '';
+  private q2 = Array.from({ length: ALL }, () => new THREE.Quaternion()); private h2 = new THREE.Vector3();
+  constructor(private clips: ClipSet, private g: string, private rnd: () => number, private leg: number, private ankle: number) {}
+  update(pool: string, dt: number) {
+    this.t += dt; this.pt += dt; this.left -= dt; this.fade = Math.min(1, this.fade + dt / 0.55);
+    if (pool === this.pool && this.left > 0 && this.cur) return;
+    // everyone fidgets now and then, but never twice in a row
+    const was = this.pool, sub = pool === 'idle' && was === 'idle' && !FIDGET.some((f) => this.last.endsWith(f)) && this.rnd() < 0.4 ? 'fidget' : pool, list = pick(this.g, ...POOLS[sub]).filter((n) => this.clips[n]);
+    let n = list[Math.floor(this.rnd() * list.length)] ?? 'm_idle_neutral_01'; if (n === this.last && list.length > 1) n = list[(list.indexOf(n) + 1) % list.length];
+    this.pool = pool;
+    if (n === this.last && this.cur) { this.left = this.cur.dur; return; }
+    this.prev = this.cur; this.pt = this.t; this.cur = this.clips[n]; this.last = n; this.fade = this.prev ? 0 : 1;
+    const whole = sub === 'fidget' || this.cur.dur < 9; this.t = whole ? 0 : this.rnd() * this.cur.dur; this.left = whole ? this.cur.dur - 0.5 : 6 + this.rnd() * 9;
+  }
+  sample(out: THREE.Quaternion[], hip: THREE.Vector3) {
+    if (!this.cur) return;
+    sample(this.cur, this.t / this.cur.dur, out, hip, this.leg, this.ankle);
+    if (this.fade < 1 && this.prev) { const k = 1 - smooth(this.fade); sample(this.prev, this.pt / this.prev.dur, this.q2, this.h2, this.leg, this.ankle); for (let b = 0; b < ALL; b++) out[b].slerp(this.q2[b], k); hip.lerp(this.h2, k); }
+  }
+}
+
+// ---------------------------------------------------------------- bodies and their textures
+export interface PeopleQuality { /** 0: 512 px, 1: 1024 px */ tex: 0 | 1; /** normal maps: 0 none, 1: 512 px, 2: 1024 px */ normal: 0 | 1 | 2; /** how many faces may use the 2048 px atlas when the camera is close */ hi: number; /** distances (m) where the lighter models take over */ lod: [number, number]; shadow: number; anisotropy: number }
+export const PEOPLE_QUALITY: Record<'low' | 'medium' | 'high', PeopleQuality> = {
+  low: { tex: 0, normal: 0, hi: 0, lod: [4.5, 15], shadow: 0, anisotropy: 1 },
+  medium: { tex: 1, normal: 1, hi: 1, lod: [7, 22], shadow: 18, anisotropy: 2 },
+  high: { tex: 1, normal: 2, hi: 5, lod: [11, 32], shadow: 45, anisotropy: 8 },
+};
+let quality = PEOPLE_QUALITY.high;
+/** Textures that are already loaded keep their size; everything else follows at once. */
+export const setPeopleQuality = (q: PeopleQuality) => { quality = q; };
+
+interface Skin { map: THREE.Texture; normal: THREE.Texture | null; hi: THREE.Texture | null; asked: boolean; seen: number; users: Set<THREE.MeshStandardMaterial> }
+interface Cast { scene: THREE.Object3D; skin: Skin; median: THREE.Vector2; dyed: boolean }
+const models = new Map<string, Promise<Cast>>(), skins = new Map<string, Skin>();
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-function loadCast(name: string): Promise<THREE.Object3D> {
+async function texture(file: string, srgb: boolean): Promise<THREE.Texture> {
+  const r = await fetch(BASE + file); if (!r.ok) throw new Error(file);
+  const image = await createImageBitmap(await r.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }), t = new THREE.Texture(image as unknown as HTMLImageElement);
+  t.flipY = false; t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.anisotropy = quality.anisotropy; t.name = file; t.needsUpdate = true; return t;
+}
+function loadCast(name: string): Promise<Cast> {
   let p = models.get(name);
-  if (!p) { p = loader.loadAsync(`${BASE}${name}.glb`).then((g) => g.scene); p.catch(() => models.delete(name)); models.set(name, p); }
+  if (!p) {
+    p = Promise.all([loader.loadAsync(`${BASE}${name}.glb`), texture(`${name}_c${quality.tex}.webp`, true), quality.normal ? texture(`${name}_n${quality.normal - 1}.webp`, false) : null]).then(([g, map, normal]) => {
+      const skin: Skin = { map, normal, hi: null, asked: false, seen: 0, users: new Set() }, dye = (g.scene.getObjectByName(name)?.userData.dye ?? {}) as { body?: number; head?: number }; skins.set(name, skin);
+      return { scene: g.scene, skin, median: new THREE.Vector2(Math.max(dye.body ?? 1, 0.02), Math.max(dye.head ?? 1, 0.02)), dyed: dye.body !== undefined };
+    });
+    p.catch(() => models.delete(name)); models.set(name, p);
+  }
   return p;
+}
+/** The sharp atlas is fetched once somebody is close, and dropped again when newer faces need the room. */
+function sharpen(name: string, skin: Skin) {
+  skin.seen = performance.now(); if (skin.asked || !quality.hi) return; skin.asked = true;
+  texture(`${name}_c2.webp`, true).then((t) => {
+    const use = [...skins.values()].filter((s) => s.hi).sort((a, b) => a.seen - b.seen);
+    while (use.length >= quality.hi) { const o = use.shift()!; for (const m of o.users) m.map = o.map; o.hi!.dispose(); o.hi = null; o.asked = false; }
+    skin.hi = t; for (const m of skin.users) m.map = t;
+  }).catch(() => { /* the normal atlas stays */ });
 }
 export const preloadPeople = (names: readonly string[]) => Promise.allSettled([loadClips(), ...names.map(loadCast)]);
 
@@ -87,13 +170,16 @@ const EU = new THREE.Euler(), AX = new THREE.Vector3(1, 0, 0), AY = new THREE.Ve
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 const smooth = (t: number) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 
-function sample(c: Clip, phase: number, out: THREE.Quaternion[], hip: THREE.Vector3) {
-  const f = (phase - Math.floor(phase)) * (c.frames - 1), i = Math.floor(f), j = Math.min(c.frames - 1, i + 1), t = f - i;
-  for (let b = 0; b < N; b++) {
-    const a = (i * N + b) * 4, d = (j * N + b) * 4, q = c.q;
-    out[b].set((q[a] + (q[d] - q[a]) * t) / 32767, (q[a + 1] + (q[d + 1] - q[a + 1]) * t) / 32767, (q[a + 2] + (q[d + 2] - q[a + 2]) * t) / 32767, (q[a + 3] + (q[d + 3] - q[a + 3]) * t) / 32767).normalize();
-  }
-  hip.set(c.h[i * 3] + (c.h[j * 3] - c.h[i * 3]) * t, c.h[i * 3 + 1] + (c.h[j * 3 + 1] - c.h[i * 3 + 1]) * t, c.h[i * 3 + 2] + (c.h[j * 3 + 2] - c.h[i * 3 + 2]) * t);
+const mix4 = (q: Int16Array, a: number, d: number, t: number, o: THREE.Quaternion) => {
+  const s = q[a] * q[d] + q[a + 1] * q[d + 1] + q[a + 2] * q[d + 2] + q[a + 3] * q[d + 3] < 0 ? -t : t, r = 1 - t;      // neighbours may sit on opposite sides of the sphere
+  o.set(q[a] * r + q[d] * s, q[a + 1] * r + q[d + 1] * s, q[a + 2] * r + q[d + 2] * s, q[a + 3] * r + q[d + 3] * s).normalize();
+};
+/** Reads a clip at `phase` (loops): 22 body bones, then 30 finger bones; hips scaled so the feet of this body touch the ground. */
+function sample(c: Clip, phase: number, out: THREE.Quaternion[], hip: THREE.Vector3, leg: number, ankle: number) {
+  const f = (phase - Math.floor(phase)) * (c.frames - 1), i = Math.floor(f), j = Math.min(c.frames - 1, i + 1), t = f - i, h = c.h;
+  for (let b = 0; b < N; b++) mix4(c.q, (i * N + b) * 4, (j * N + b) * 4, t, out[b]);
+  if (c.fingers) { const n = c.fingers.length / (FN * 4), u = Math.min(f / FINGER_STEP, n - 1), k = Math.floor(u), l = Math.min(n - 1, k + 1); for (let b = 0; b < FN; b++) mix4(c.fingers, (k * FN + b) * 4, (l * FN + b) * 4, u - k, out[N + b]); }
+  hip.set(h[i * 3] + (h[j * 3] - h[i * 3]) * t, h[i * 3 + 1] + (h[j * 3 + 1] - h[i * 3 + 1]) * t - c.low, h[i * 3 + 2] + (h[j * 3 + 2] - h[i * 3 + 2]) * t).multiplyScalar(leg); hip.y += ankle;
 }
 
 /** Forward kinematics + IK on plain arrays, in character space (metres, +Z forward). */
@@ -161,57 +247,52 @@ function weaponMeshes() {
 }
 
 // ---------------------------------------------------------------- instancing
-const TINTS = [0xffffff, 0xd9e2ec, 0x8fa7c4, 0x4d6a8a, 0x2f3b4d, 0x6b7a5a, 0xb08d6a, 0x9c4a3c, 0x7a2f3c, 0xd8b45c, 0x4f7f7a, 0xc9a7b4, 0x5a4a66, 0xe7dcc8, 0x3e4a3a];
-const TINTS_F = [0xffffff, 0xe8c9cf, 0xb98fa0, 0x8c5a72, 0x7d92b5, 0x4a5f7e, 0xa9b89a, 0xd9b98c, 0xb5654f, 0x3a3f52, 0x7a6a9a, 0xe9dfc9, 0x2f5f5a];
-const TINTS_ROBE = [0xffffff, 0xf1e8d6, 0xd9c7a6, 0xb9b2a6, 0xc9a98a, 0xa9b0b8, 0xd8c3cc, 0xb7c3b0, 0xa88f78];
-const ROBED = new Set<string>(['haj', 'mbarek', 'fatima', 'khadija']);
-const SCARVES = [0xffffff, 0x20232b, 0x31405c, 0x7a2f3c, 0xc9b28f, 0x6f8f86, 0xe3bcc4, 0x55433a, 0x8d9bb8];
-const FEMALE = new Set<string>(['fatima', 'khadija', 'salma', 'imane', 'nora', 'meryem', 'policewoman']);
+let bagShape: THREE.BufferGeometry | null = null;
+/** a cloth shopping bag: soft sides, open top, two handles; the hand holds it at (0, 0.17, 0) */
+function bagGeometry() {
+  if (bagShape) return bagShape;
+  const b = new THREE.BoxGeometry(0.34, 0.32, 0.13, 8, 8, 4).toNonIndexed(), p = b.getAttribute('position');
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), u = y / 0.16, sag = Math.cos((x / 0.17) * 1.5); p.setXYZ(i, x * (1 - 0.10 * u - 0.05 * u * u) + Math.sin(y * 31) * 0.004, u > 0.99 ? y - 0.02 * sag : y - (1 - u) * 0.008 * sag, z * (u > 0.9 ? 0.45 : 1 + 0.35 * (1 - u * u) * sag) + Math.sin(x * 38 + y * 17) * 0.004); }
+  const parts = [b, ...[1, -1].map((s) => new THREE.TorusGeometry(0.085, 0.007, 5, 14, Math.PI).scale(1, 1.25, 1).translate(0, 0.135, s * 0.022).toNonIndexed())];
+  bagShape = mergeGeometries(parts.map((g) => { g.deleteAttribute('uv'); return g; }))!; bagShape.computeVertexNormals(); bagShape.translate(0, -0.075, 0); return bagShape;
+}
+const DYES_M = [0x1d2430, 0x2b3a52, 0x44556b, 0x5b6b4c, 0x7b5a3e, 0x7a2b2b, 0x3a2733, 0xa88a5c, 0xb9b3a6, 0xd9d4c8, 0x26453f, 0x8c8f94, 0x3b3f45, 0x94512f];
+const DYES_F = [0x6e2f45, 0x394a6b, 0xb58a93, 0xc7b08a, 0x2b2f3c, 0x7c8f78, 0x8a4f3a, 0x51466b, 0xd8cdb9, 0x2f5a58, 0x9a6f86, 0xa9a49a];
+const FEMALE = new Set<string>(['fatima', 'khadija', 'salma', 'imane', 'nora', 'meryem', 'zineb', 'hanane', 'sara', 'aicha', 'leila', 'policewoman']);
 let castCursor = 0;
 
-function tintedMaterial(src: THREE.MeshStandardMaterial, tint: THREE.Color, scarf: THREE.Color, sway: THREE.Vector3): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ map: src.map, normalMap: src.normalMap, normalScale: src.normalScale, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.86, metalness: 0, name: 'person' });
-  if (m.map) m.map.anisotropy = 8;
+interface Look { dye: THREE.Vector4; scarf: THREE.Vector4; median: THREE.Vector2; tone: number; sway: THREE.Vector3 }
+function personMaterial(skin: Skin, look: Look): THREE.MeshStandardMaterial {
+  const m = new THREE.MeshStandardMaterial({ map: skin.hi ?? skin.map, normalMap: skin.normal, normalScale: new THREE.Vector2(1, 1), alphaTest: 0.42, shadowSide: THREE.FrontSide, roughness: 0.88, metalness: 0, name: 'person' });
   m.onBeforeCompile = (s) => {
-    s.uniforms.uTint = { value: tint }; s.uniforms.uScarf = { value: scarf }; s.uniforms.uSway = { value: sway };
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 color; uniform vec3 uSway; varying vec2 vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvTint = color.rg;')
+    s.uniforms.uDye = { value: look.dye }; s.uniforms.uScarf = { value: look.scarf }; s.uniforms.uMedian = { value: look.median }; s.uniforms.uTone = { value: look.tone }; s.uniforms.uSway = { value: look.sway };
+    // vertex colour: r eyeball, g hair card, b how freely it swings, a head
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 color; uniform vec3 uSway; varying vec3 vPart;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPart = color.rga;')
       .replace('#include <skinning_vertex>', '#include <skinning_vertex>\ntransformed += uSway * color.b * (0.75 + 0.5 * sin(position.x * 61.0 + position.y * 37.0));');
-    // atlas regions: head top-left, cloth top-right, hair bottom-left, then arms and hands / shoes / eyes / legs
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 uTint, uScarf; varying vec2 vTint;')
-      .replace('#include <map_fragment>', `#include <map_fragment>
-        vec2 at = vMapUv; bool eye = at.x > 0.5 && at.x < 0.625 && at.y > 0.75 && at.y < 0.875, lash = at.x > 0.625 && at.x < 0.75 && at.y > 0.75 && at.y < 0.875, hair = at.x < 0.5 && at.y > 0.5, shoe = at.x > 0.75 && at.y > 0.5 && at.y < 0.75;
-        bool skin = (at.x < 0.5 && at.y < 0.5) || (at.x > 0.5 && at.x < 0.75 && at.y > 0.5 && at.y < 0.75) || (at.x > 0.75 && at.y > 0.75 && at.y < 0.875);
-        diffuseColor.rgb *= mix(vec3(1.0), uTint, vTint.r) * mix(vec3(1.0), uScarf, vTint.g);
-        float near = smoothstep(7.0, 1.5, length(vViewPosition));
-        if (eye) diffuseColor.rgb = min(diffuseColor.rgb * 1.3, vec3(1.0));
-        vec3 strandT = vec3(0.0, 1.0, 0.0);
-        if (hair || lash) {                                      // thin strands must survive the smaller mip levels
-          vec2 px = fwidth(at) * 1536.0; float lod = clamp(0.5 * log2(max(dot(px, px), 1e-6)), 0.0, 4.5);
-          diffuseColor = vec4(diffuse, opacity) * textureLod(map, at, lod);    // smaller mips would mix in the neighbours of the atlas
-          diffuseColor.a = clamp(diffuseColor.a * (1.0 + lod * 0.26 + max(0.0, lod - 2.5) * 0.7), 0.0, 1.0);
-          vec3 px1 = dFdx(vViewPosition), py1 = dFdy(vViewPosition); vec2 ux = dFdx(at), uy = dFdy(at);
-          strandT = normalize((py1 * ux.x - px1 * uy.x) * sign(ux.x * uy.y - uy.x * ux.y) + 1e-6);
-        }
-        if (!skin && !eye && !hair && !shoe && !lash) { vec2 w = at * 1500.0; diffuseColor.rgb *= 1.0 + near * 0.10 * (sin(w.x * 3.1416 + w.y * 1.5) * sin(w.y * 3.1416)); }`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-        if (hair) { float l = dot(diffuseColor.rgb, vec3(0.333)); vec3 b = cross(strandT, normalize(vNormal)); normal = normalize(normalize(vNormal) + b * clamp(dFdx(l) * 1.5, -0.35, 0.35) * near); }`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = eye ? 0.06 : skin ? 0.48 + 0.12 * (1.0 - diffuseColor.r) : hair ? 0.85 : shoe ? 0.45 : roughness;')
-      // light bleeding through skin at the edge of shadow, two highlights along the strands, fuzz on cloth
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uDye, uScarf; uniform vec2 uMedian; uniform float uTone; varying vec3 vPart;')
+      .replace('#include <map_fragment>', `vec4 tx = texture2D(map, vMapUv); bool eye = vPart.x > 0.5, hair = vPart.y > 0.5; float skin = 0.0, gloss = 0.0;
+        #ifdef USE_NORMALMAP_TANGENTSPACE
+          vec3 nt = texture2D(normalMap, vNormalMapUv).xyz; gloss = nt.z;
+        #endif
+        if (hair) { float far = clamp(length(vViewPosition) * 0.06, 0.0, 1.0); if (vPart.z > 0.5) diffuseColor.rgb *= mix(tx.rgb, uScarf.rgb * min(dot(tx.rgb, vec3(0.2126, 0.7152, 0.0722)) / uMedian.y, 2.0), uScarf.a); else diffuseColor.rgb *= tx.rgb; diffuseColor.a = clamp(tx.a * (1.0 + far * 0.8), 0.0, 1.0); }   // smaller mips thin the strands out
+        else {                                                    // atlas alpha: 0.5 skin, 0.75 cloth, 1 cloth that takes dye
+          if (!eye) skin = 1.0 - smoothstep(0.57, 0.69, tx.a);
+          bool head = vPart.z > 0.5; vec4 dye = head ? uScarf : uDye; float k = eye ? 0.0 : smoothstep(0.87, 0.97, tx.a) * dye.a;
+          vec3 cloth = dye.rgb * min(dot(tx.rgb, vec3(0.2126, 0.7152, 0.0722)) / (head ? uMedian.y : uMedian.x), 2.6);
+          diffuseColor.rgb *= mix(tx.rgb, cloth, k) * mix(1.0, uTone, skin) * (eye ? 1.15 : 1.0); diffuseColor.a = 1.0;
+        }`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = eye ? 0.07 : hair ? 0.62 : mix(clamp(roughness - gloss * 0.45, 0.35, 1.0), clamp(0.60 - gloss * 0.42, 0.30, 0.62), skin);')
+      .replace('#include <normal_fragment_maps>', `#ifdef USE_NORMALMAP_TANGENTSPACE
+          if (!hair) { vec3 mapN; mapN.xy = (nt.xy * 2.0 - 1.0) * normalScale; mapN.z = sqrt(max(0.04, 1.0 - dot(mapN.xy, mapN.xy))); normal = normalize(tbn * mapN); }
+        #endif`)
+      // light bleeding through skin at the edge of shadow, soft rim on cloth, sheen along hair
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         float fres = pow(1.0 - saturate(dot(normalize(vViewPosition), normal)), 3.0);
-        if (skin) { float lum = dot(reflectedLight.directDiffuse, vec3(0.333)) / max(dot(diffuseColor.rgb, vec3(0.333)), 0.01); reflectedLight.directDiffuse += diffuseColor.rgb * vec3(0.30, 0.07, 0.03) * lum * (1.0 - smoothstep(0.0, 0.9, lum)) * 1.2; reflectedLight.indirectDiffuse *= vec3(1.10, 1.0, 0.95); }
-        else if (hair) {
-          #if NUM_DIR_LIGHTS > 0
-            vec3 L = directionalLights[0].direction, H = normalize(L + normalize(vViewPosition)); float lit = saturate(dot(reflectedLight.directDiffuse, vec3(0.333)) / max(dot(diffuseColor.rgb * directionalLights[0].color, vec3(0.333)), 0.0005) * 3.1416);
-            float jit = (dot(diffuseColor.rgb, vec3(1.0)) - 0.12) * 0.6, t1 = dot(normalize(strandT + normal * (0.10 + jit)), H), t2 = dot(normalize(strandT - normal * (0.14 - jit)), H);
-            float s1 = pow(max(0.0, 1.0 - t1 * t1), 60.0), s2 = pow(max(0.0, 1.0 - t2 * t2), 14.0), str = smoothstep(0.02, 0.22, dot(diffuseColor.rgb, vec3(1.0)));
-            reflectedLight.directSpecular += directionalLights[0].color * lit * smoothstep(9.0, 2.0, length(vViewPosition)) * (vec3(0.014) * s1 * str + diffuseColor.rgb * 0.26 * s2);
-          #endif
-          reflectedLight.indirectSpecular *= 0.12; reflectedLight.indirectDiffuse = reflectedLight.indirectDiffuse * 2.4 + reflectedLight.indirectDiffuse / max(diffuseColor.rgb, vec3(0.02)) * 0.010 * smoothstep(0.02, 0.2, dot(diffuseColor.rgb, vec3(1.0))); reflectedLight.directDiffuse *= 1.25;
-        }
-        else if (!eye) reflectedLight.indirectDiffuse *= 1.0 + fres * 0.5;`);
+        if (skin > 0.01) { float lum = dot(reflectedLight.directDiffuse, vec3(0.333)) / max(dot(diffuseColor.rgb, vec3(0.333)), 0.01); reflectedLight.directDiffuse += skin * diffuseColor.rgb * vec3(0.26, 0.07, 0.03) * lum * (1.0 - smoothstep(0.0, 0.9, lum)) * 1.1; reflectedLight.indirectDiffuse *= mix(vec3(1.0), vec3(1.08, 1.0, 0.95), skin); }
+        else if (hair) reflectedLight.indirectSpecular *= 0.35;
+        else if (!eye) reflectedLight.indirectDiffuse *= 1.0 + fres * 0.4;`);
   };
-  m.customProgramCacheKey = () => 'person_v9';
+  m.customProgramCacheKey = () => 'person_v10';
   return m;
 }
 
@@ -219,8 +300,8 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   const seed = look.seed ?? ++castCursor;
   const rnd = (k: number) => { const v = Math.sin(seed * 78.233 + k * 37.719) * 43758.5453; return v - Math.floor(v); };
   const cast: CastName = look.cast ?? (look.isProtagonist ? 'hero' : look.isSwat ? 'swat' : look.isPolice ? (rnd(1) < 0.3 ? 'policewoman' : 'police') : CIVILIANS[seed % CIVILIANS.length]);
-  const pal = ROBED.has(cast) ? TINTS_ROBE : FEMALE.has(cast) ? TINTS_F : TINTS;
-  const tint = new THREE.Color(look.tint ?? pal[Math.floor(rnd(2) * pal.length)]);
+  const female = FEMALE.has(cast), g = female ? 'f' : 'm', pal = female ? DYES_F : DYES_M, colour = (k: number, on: boolean, hex?: number) => { const c = new THREE.Color(hex ?? pal[Math.floor(rnd(k) * pal.length)]); return new THREE.Vector4(c.r, c.g, c.b, on ? 1 : 0); };
+  let roll = Math.floor(rnd(20) * 1e6); const dice = () => { roll = (roll * 16807 + 11) % 2147483647; return roll / 2147483647; };
   const root = new THREE.Group(), bodyScaleGroup = new THREE.Group();
   root.add(bodyScaleGroup);
   const size = look.heightScale ?? (look.isProtagonist || look.isPolice || look.isSwat ? 1 : 0.96 + rnd(3) * 0.08);
@@ -229,50 +310,55 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
 
   const guns = weaponMeshes(), gun = new THREE.Group(); gun.add(guns.pistol, guns.carbine, guns.shotgun, guns.flash);
   let weapon: WeaponId = 'unarmed', flashT = 0;
-  const phone = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.075, 0.008), new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.3, emissive: 0x6f9fd0, emissiveIntensity: 0.25 }));
-  const bag = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.3, 0.12), new THREE.MeshStandardMaterial({ color: pal[Math.floor(rnd(9) * pal.length)], roughness: 0.9 }));
+  const phone = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.142, 0.009), new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.25, emissive: 0x6f9fd0, emissiveIntensity: 0.05 }));
+  const bag = new THREE.Mesh(bagGeometry(), new THREE.MeshStandardMaterial({ color: DYES_F[Math.floor(rnd(9) * DYES_F.length)], roughness: 0.95, side: THREE.DoubleSide }));
   phone.visible = bag.visible = false;
 
-  let bones: THREE.Object3D[] | null = null, clips: ClipSet | null = null, material: THREE.MeshStandardMaterial | null = null, pose: Pose | null = null, tmp: THREE.Quaternion[] = [], tmpHip = new THREE.Vector3(), restHip = 1, stand: THREE.Quaternion[] = [], standLocal: THREE.Quaternion[] = [], footY = 0.09, detail: PersonDetail | null = null;
-  let disposed = false, ctx: HumanoidMotionContext | null = null, time = rnd(4) * 20, phase = rnd(5), seated = false, steer = 0, driver = true;
-  const w = { walk: 0, run: 0, aim: 0, crouch: 0, air: 0, special: 0, act: 0, hipYaw: 0, lean: 0, look: 0, lookP: 0, melee: 0 };
+  let bones: THREE.Object3D[] | null = null, clips: ClipSet | null = null, material: THREE.MeshStandardMaterial | null = null, skin: Skin | null = null, pose: Pose | null = null, player: Player | null = null, ladder: { c: Clip; v: number }[] = [], restHip = 1, leg = 0.8, ankle = 0.1, stand: THREE.Quaternion[] = [], detail: PersonDetail | null = null;
+  const tmp = Array.from({ length: ALL }, () => new THREE.Quaternion()), body52 = Array.from({ length: ALL }, () => new THREE.Quaternion()), tmpHip = new THREE.Vector3();
+  let disposed = false, ctx: HumanoidMotionContext | null = null, time = rnd(4) * 20, phase = rnd(5), seated = false, steer = 0, driver = true, speed = 0;
+  const w = { move: 0, aim: 0, crouch: 0, air: 0, special: 0, act: 0, over: 0, hipYaw: 0, lean: 0, look: 0, lookP: 0, melee: 0, turn: 0 };
   let flinchP = 0, flinchY = 0, lastAct: Activity = 'none';
-  const idleRate = 0.9 + rnd(6) * 0.25, swagger = (rnd(7) - 0.5) * 0.10, stoop = cast === 'haj' ? 0.13 : (rnd(8) - 0.4) * 0.04;
-  const gait: 'walk' | 'walkf' | 'walks' = cast === 'haj' || cast === 'mbarek' || cast === 'fatima' ? 'walks' : FEMALE.has(cast) ? 'walkf' : look.isPolice || look.isSwat || look.isProtagonist || rnd(14) < 0.6 ? 'walk' : 'walks';
+  const stoop = cast === 'haj' ? 0.10 : 0, elder = cast === 'haj' || cast === 'mbarek' || cast === 'khadija', own = look.isProtagonist || look.isPolice || look.isSwat ? (['walk_neutral_02', 1.33] as const) : elder ? (['walk_slow_01', female ? 0.89 : 0.82] as const) : (female ? WALKS_F : WALKS_M)[Math.floor(rnd(14) * (female ? WALKS_F : WALKS_M).length)];
 
   Promise.all([loadCast(cast).catch(() => loadCast('youssef')), loadClips()]).then(([src, cl]) => {
     if (disposed) return;
-    const body = cloneSkinned(src);
+    const body = cloneSkinned(src.scene); skin = src.skin;
     const sway = new THREE.Vector3(), meshes: THREE.SkinnedMesh[] = [];
     body.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) meshes.push(o as THREE.SkinnedMesh); });
-    material = tintedMaterial(meshes[0].material as THREE.MeshStandardMaterial, tint, new THREE.Color(SCARVES[Math.floor(rnd(13) * SCARVES.length)]), sway);
-    const eyeAt = new THREE.Vector3();
+    meshes.sort((a, b) => a.name.localeCompare(b.name));
+    for (const m of meshes) { m.skeleton = meshes[0].skeleton; m.bindMatrix.copy(meshes[0].bindMatrix); m.bindMatrixInverse.copy(meshes[0].bindMatrixInverse); }
+    // part of the crowd keeps the clothes it was scanned in, the rest gets another colour
+    material = personMaterial(skin, { dye: colour(2, src.dyed && (look.tint !== undefined || rnd(15) < 0.62), look.tint), scarf: colour(13, rnd(16) < 0.75), median: src.median, tone: look.isProtagonist ? 1 : 0.86 + rnd(17) * 0.2, sway });
+    skin.users.add(material);
+    const eyeAt = new THREE.Vector3(), name = cast; let shown = -1;
+    const show = (d: number) => { const k = d < quality.lod[0] ? 0 : d < quality.lod[1] ? 1 : 2; if (k !== shown) { shown = k; meshes.forEach((m, i) => { m.visible = i === k; }); } };
     for (const m of meshes) {
-      m.material = material; m.castShadow = castShadow; m.receiveShadow = true;
+      m.material = material; m.castShadow = castShadow && quality.shadow > 0; m.receiveShadow = true;
       m.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.7);
-      // the light model takes over in the distance; both report how far the camera is
-      m.onBeforeRender = (_r, _s, cam) => { const d = eyeAt.setFromMatrixPosition(cam.matrixWorld).distanceTo(root.position); if (detail) detail.distance = d; for (const q of meshes) q.visible = /_far/.test(q.name) === d > 20 || meshes.length === 1; };
+      // a lighter model takes over in the distance, a sharper texture up close
+      m.onBeforeRender = (_r, _s, cam) => { const d = eyeAt.setFromMatrixPosition(cam.matrixWorld).distanceTo(root.position); if (detail) detail.distance = d; show(d); m.castShadow = castShadow && d < quality.shadow; if (d < 6.5 && skin) sharpen(name, skin); };
     }
-    for (const q of meshes) q.visible = meshes.length === 1 || !/_far/.test(q.name);
+    show(30);
     bones = BONES.map((b) => body.getObjectByName(b)!);
-    const offs = bones.map((b) => b.position.clone()); restHip = offs[0].y; clips = cl;
-    pose = new Pose(offs); tmp = Array.from({ length: N }, () => new THREE.Quaternion());
-    body.updateMatrixWorld(true);
-    // neutral standing frame from the mocap, used at rest and as the base of the acrobatic poses
-    sample(cl.stand, 0, pose.local, pose.hip); pose.hip.multiplyScalar(restHip); pose.fk();
-    for (const s of ['Left', 'Right']) pose.reach(B[s + 'UpLeg'], V[9].copy(pose.pos[B[s + 'UpLeg']]).add(V[10].set((s === 'Left' ? 1 : -1) * 0.02, -5, 0)), AZ);
-    stand = pose.world.map((q) => q.clone()); standLocal = pose.local.map((q) => q.clone()); body.updateMatrixWorld(true); footY = body.worldToLocal(bones[B.LeftFoot].getWorldPosition(new THREE.Vector3())).y;
-    detail = new PersonDetail(body, bones, sway, seed);
-    guns.pistol.scale.setScalar(1.15);
-    const hand = bones[B.RightHand]; hand.add(gun, phone); bones[B.LeftHand].add(bag);
-    detail.hands[1].place(gun, 0.078, 0.030); detail.hands[1].place(phone, 0.105, 0.026); detail.hands[0].place(bag, 0.10, 0.03); bag.position.addScaledVector(detail.hands[0].dir, 0.17);
+    const offs = bones.map((b) => b.position.clone()); clips = cl; leg = offs[B.LeftLeg].length() + offs[B.LeftFoot].length();
+    pose = new Pose(offs); body.updateMatrixWorld(true); ankle = bones[B.LeftFoot].getWorldPosition(new THREE.Vector3()).y;
+    player = new Player(cl, g, dice, leg, ankle);
+    // neutral standing frame from the mocap: base of the seated and acrobatic poses
+    sample(cl[`${g}_idle_neutral_01`], 0, tmp, pose.hip, leg, ankle); for (let b = 0; b < N; b++) pose.local[b].copy(tmp[b]); restHip = pose.hip.y; pose.fk(); stand = pose.world.map((x) => x.clone());
+    // from a stroll to a sprint: neighbours on this ladder are blended, so feet and speed always agree
+    for (const n of [`${g}_${own[0]}`, `${g}_walk_fast_01`, 'm_run_slow_01', `${g}_run_neutral_01`, 'm_run_fast_01']) { const c = cl[n], v = (c.stride * leg) / c.dur; if (!ladder.length || v > ladder[ladder.length - 1].v + 0.12) ladder.push({ c, v }); }
+    detail = new PersonDetail(body, FINGER_BONES.map((b) => body.getObjectByName(b) ?? null), sway, seed);
+    guns.pistol.scale.setScalar(1.1);
+    const hand = bones[B.RightHand]; hand.add(gun, phone, bag);
+    detail.hands[1].place(gun, 0.086, 0.030); detail.hands[1].place(phone, 0.105, 0.030); detail.hands[1].place(bag, 0.10, 0.03); bag.position.addScaledVector(detail.hands[1].dir, 0.17);
     body.scale.setScalar(size);
     bodyScaleGroup.add(body);
     if (seated) seat(); else update(0.016, null);
   }).catch((e) => console.warn('character failed', cast, e));
 
   const write = () => { if (!bones || !pose) return; for (let i = 0; i < N; i++) bones[i].quaternion.copy(pose.local[i]); bones[0].position.copy(pose.hip); };
-  const finish = (dt: number) => { if (detail && pose) detail.update(dt, pose.world[B.Head], pose.pos[B.Head], pose.pos[B.Spine2]); };
+  const finish = (dt: number) => { if (detail && pose) detail.update(dt, body52, pose.world[B.Head], pose.pos[B.Head]); };
   const approach = (k: keyof typeof w, target: number, rate: number, dt: number) => { w[k] += (target - w[k]) * (1 - Math.exp(-rate * dt)); };
 
   /** Turns a hand (0 left, 1 right): fingers along `dir`, palm facing `palm`. */
@@ -331,40 +417,40 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   }
 
   function update(dt: number, hp: HumanoidPose | null) {
-    if (!pose || !clips) return;
+    if (!pose || !clips || !player) return;
     const c = ctx, v = c?.horizSpeed ?? 0, loc = c?.locomotion ?? 'idle', act = rigApi.activity; time += dt;
     const trans = c?.vehicleTransition ?? null;
     const sp = ['slide', 'vault', 'roll', 'swim', 'knockdown'].includes(loc) || (c?.knockdownProgress ?? 0) > 0.02 || !!(trans && trans.phase !== 'approach');
     const air = loc === 'jump' || loc === 'fall';
     approach('special', sp ? 1 : 0, 14, dt); approach('air', air ? 1 : 0, 12, dt); approach('crouch', c?.crouching ? 1 : 0, 10, dt);
     approach('aim', c?.aiming && weapon !== 'unarmed' ? 1 : 0, 16, dt);
-    const move = clamp(v / 0.9, 0, 1), run = smooth((v - 2.4) / 2.6);
-    approach('walk', move * (1 - run), 10, dt); approach('run', move * run, 9, dt);
-    const back = (c?.forwardNorm ?? 1) < -0.12 ? -1 : 1, stride = (clips[gait].stride * (1 - run) + clips.run.stride * run) * size * (restHip / 0.98) * (0.72 + 0.28 * clamp(v / 1.4, 0, 1)) * (1 + 0.35 * clamp((v - 6) / 5, 0, 1));
+    const armedLong = weapon === 'carbine' || weapon === 'shotgun', guarded = Math.max(w.aim, armedLong && !sp ? 0.55 : 0);
+    speed += (v - speed) * (1 - Math.exp(-9 * dt)); approach('move', clamp(v / 0.55, 0, 1), 9, dt);
+    // ---- what the body does when it is not going anywhere
+    if (act !== lastAct) { if (act !== 'none') w.act *= 0.3; lastAct = act; }
+    approach('act', act === 'none' || w.aim > 0.4 || w.special > 0.3 ? 0 : 1, 6, dt);
+    const clock = performance.now() / 1000, slot = Math.floor(clock / 6.3 + rigApi.group * 0.37), mine = (slot + rigApi.turn) % 2 === 0, joke = (slot * 7 + rigApi.group) % 9 === 0;
+    const pool = act === 'talk' ? (joke ? 'laugh' : mine ? 'talk' : 'listen') : POOLS[act] ? act : 'idle', still = 1 - w.move;
+    const upper = (act === 'phone' || act === 'call' || act === 'carry') && v > 0.1; approach('over', upper ? 1 : 0, 6, dt);
+    player!.update(pool, dt);
+    if (still > 0.004 || w.over > 0.01) player!.sample(body52, pose.hip);
+    for (let b = 0; b < N; b++) pose.local[b].copy(body52[b]);
+    // ---- walking and running
+    const back = (c?.forwardNorm ?? 1) < -0.12 ? -1 : 1, top = ladder.length - 1; let i = 0; while (i < top - 1 && speed > ladder[i + 1].v) i++;
+    const u = smooth((speed - ladder[i].v) / (ladder[i + 1].v - ladder[i].v)), stride = (ladder[i].c.stride * (1 - u) + ladder[i + 1].c.stride * u) * leg * size * Math.max(1, speed / ladder[top].v);
     phase += (back * v * dt) / stride;
-    // ---- mocap blend
-    const wi = clamp(1 - w.walk - w.run, 0, 1), dancing = act === 'dance' && w.act > 0.02;
-    if (dancing) sample(clips.dance, time / clips.dance.dur, pose.local, pose.hip); else sample(clips.guard, (time * idleRate) / clips.guard.dur, pose.local, pose.hip);
-    let acc = Math.max(wi, 1e-3);
-    for (const [clip, k] of [[clips[gait], w.walk], [clips.run, w.run]] as [Clip, number][]) {
-      if (k < 0.004) continue;
-      sample(clip, phase, tmp, tmpHip); acc += k; const f = k / acc;
-      for (let b = 0; b < N; b++) pose.local[b].slerp(tmp[b], f);
-      pose.hip.lerp(tmpHip, f);
+    if (w.move > 0.004) {
+      let acc = Math.max(still, 1e-3);
+      for (const [k, c1] of [[(1 - u) * w.move, ladder[i].c], [u * w.move, ladder[i + 1].c]] as [number, Clip][]) {
+        if (k < 0.004) continue;
+        sample(c1, phase, tmp, tmpHip, leg, ankle); acc += k; const f = k / acc;
+        // phone at the ear or a bag in the hand stay where they are while the legs walk
+        for (let b = 0; b < ALL; b++) { const hold = w.over * (b < N ? (act === 'carry' ? (b >= 15 && b <= 17 ? 1 : 0) : isLeg(b) ? 0 : b <= 3 ? 0.3 : act === 'call' && b >= 6 && b <= 9 ? 0.1 : 1) : act === 'phone' || b >= N + 15 ? 1 : 0); body52[b].slerp(tmp[b], f * (1 - hold)); }
+        pose.hip.lerp(tmpHip, f);
+      }
+      for (let b = 0; b < N; b++) pose.local[b].copy(body52[b]);
     }
-    pose.hip.x *= 0.6; pose.hip.z *= 0.35; pose.hip.multiplyScalar(restHip);
-    // the guard mocap is a combat stance: ordinary people (and an unarmed hero) stand relaxed instead
-    const relax = dancing ? 0 : wi * (1 - w.aim * 0.5) * (1 - w.crouch);
-    if (relax > 0.01) {
-      for (let b = 0; b < N; b++) pose.local[b].slerp(standLocal[b], relax);
-      const sway = Math.sin(time * 0.55 + seed), breath = Math.sin(time * 1.9 + seed);
-      pose.hip.lerp(V[9].set(sway * 0.022, restHip * 0.988 - Math.abs(sway) * 0.006, 0), relax); pose.fk();
-      pose.turn(B.Hips, AZ, -sway * 0.035, relax); pose.turn(B.Hips, AY, sway * 0.06, relax); pose.turn(B.Spine1, AZ, sway * 0.045, relax); pose.turn(B.Spine2, AX, -0.02 + breath * 0.012, relax);
-      if (act === 'none') { const g = Math.sin(time * 0.23 + seed * 2.1); pose.turn(B.Head, AY, g * Math.abs(g) * 0.5, relax); }
-      for (const s of ['Left', 'Right']) { const sx = s === 'Left' ? 1 : -1; pose.reach(B[s + 'UpLeg'], V[9].set(sx * (0.105 + rnd(11) * 0.05), footY, (rnd(12) - 0.5) * 0.16 * sx), V[10].set(sx * 0.18, 0, 1), relax); pose.setWorld(B[s + 'Foot'], Q[7].setFromAxisAngle(AY, sx * 0.16).multiply(stand[B[s + 'Foot']]), relax); }
-    }
-    const lc = act === 'talk' && w.act > 0.5 ? ((time * 0.055 + seed * 0.37) % 1) : 1, laughing = smooth(Math.min(lc / 0.03, (0.26 - lc) / 0.05));
-    if (laughing > 0.01) { sample(clips.laugh, (lc / 0.055) / clips.laugh.dur, tmp, tmpHip); for (let b = 0; b < N; b++) if (!LEGS.has(b)) pose.local[b].slerp(tmp[b], laughing * 0.55); }
+    if (guarded > 0.01) { sample(clips.guard, time / clips.guard.dur, tmp, tmpHip, leg, ankle); const k = guarded * (1 - w.move); for (let b = 0; b < N; b++) pose.local[b].slerp(tmp[b], isLeg(b) ? k : guarded * 0.8); pose.hip.lerp(tmpHip, k); }
     if (sp || w.special > 0.02) { if (hp) special(hp); }
     pose.fk();
     const calm = 1 - w.special;
@@ -378,8 +464,8 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     // ---- strafing: legs follow the motion, chest keeps facing forward
     const sideways = Math.abs(c?.strafeNorm ?? 0) > 0.1 && v > 0.4 ? clamp(Math.atan2(c!.strafeNorm, Math.abs(c!.forwardNorm) + 0.05) * back, -1.2, 1.2) : 0;
     approach('hipYaw', sideways * calm, 9, dt); approach('lean', clamp((c?.turnRate ?? 0) * v * 0.012, -0.22, 0.22), 6, dt);
-    pose.turn(B.Hips, AY, w.hipYaw * 0.8); pose.turn(B.Hips, AZ, -w.lean + swagger * w.walk * Math.sin(phase * Math.PI * 2)); pose.turn(B.Spine1, AY, -w.hipYaw * 0.8);
-    pose.turn(B.Spine, AX, (stoop + clamp(c?.accelLean ?? 0, -1, 1) * 0.09 + w.run * 0.05) * calm);
+    pose.turn(B.Hips, AY, w.hipYaw * 0.8); pose.turn(B.Hips, AZ, -w.lean); pose.turn(B.Spine1, AY, -w.hipYaw * 0.8);
+    pose.turn(B.Spine, AX, (stoop + clamp(c?.accelLean ?? 0, -1, 1) * 0.09) * calm);
     // ---- airborne
     if (w.air > 0.02) {
       const up = clamp((c?.verticalVelocity ?? 0) / 6, -1, 1);
@@ -392,30 +478,14 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     // ---- head
     approach('look', clamp(hp?.headYaw ?? 0, -0.9, 0.9), 7, dt); approach('lookP', clamp(hp?.headPitch ?? 0, -0.5, 0.5), 7, dt);
     if (!sp) { pose.turn(B.Neck, AY, w.look * 0.4); pose.turn(B.Head, AY, w.look * 0.55); pose.turn(B.Head, AX, w.lookP * 0.6); }
-    // ---- activities
-    if (act !== lastAct) { if (act !== 'none') w.act *= 0.3; lastAct = act; }
-    approach('act', act === 'none' || w.aim > 0.4 || w.special > 0.3 ? 0 : 1, 6, dt);
+    // ---- activities that need the hands in an exact place
     const a = w.act; phone.visible = (act === 'phone' || act === 'call') && a > 0.3; bag.visible = act === 'carry';
     if (a > 0.02 && calm > 0.5) {
-      const ch = pose.pos[B.Spine2], RA = pose.pos[B.RightArm], LA = pose.pos[B.LeftArm], hd = pose.pos[B.Head];
-      if (act === 'phone') { pose.turn(B.Neck, AX, 0.28, a); pose.turn(B.Head, AX, 0.22, a); pose.reach(B.RightArm, V[9].set(RA.x * 0.55, ch.y - 0.04, ch.z + 0.27), V[11].set(-0.5, -1, -0.1), a); setHand(1, D1.set(0.25, 0.62, 0.70), D2.set(0.05, 0.70, -0.72), a); }
-      else if (act === 'call') { pose.reach(B.RightArm, V[9].set(hd.x - 0.125, hd.y - 0.045, hd.z + 0.075), V[11].set(-0.8, -1, 0.35), a); setHand(1, D1.set(0.10, 0.94, -0.30), D2.set(0.96, -0.05, -0.15), a); pose.turn(B.Head, AZ, 0.10, a); }
-      else if (act === 'talk') { const a = w.act * (1 - laughing);
-        const g = Math.sin(time * 2.1 + seed) * 0.5 + Math.sin(time * 3.7 + seed * 2) * 0.5, g2 = Math.sin(time * 1.7 + seed * 3);
-        pose.reach(B.RightArm, V[9].set(RA.x - 0.06 + g2 * 0.05, ch.y - 0.04 + g * 0.09, ch.z + 0.32 + g2 * 0.04), V[11].set(-0.8, -1, -0.2), a * smooth(0.55 + 0.6 * Math.sin(time * 0.6 + seed)));
-        pose.reach(B.LeftArm, V[9].set(LA.x + 0.05 - g * 0.04, ch.y - 0.08 - g2 * 0.09, ch.z + 0.30), V[11].set(0.8, -1, -0.2), a * smooth(0.4 + 0.7 * Math.sin(time * 0.47 + seed * 1.3)));
-        setHand(1, D1.set(0.35 + g2 * 0.2, 0.25 + g * 0.3, 0.9), D2.set(0.55, 0.75 + g2 * 0.3, 0), a * 0.8 * smooth(0.55 + 0.6 * Math.sin(time * 0.6 + seed))); setHand(0, D1.set(-0.35 - g * 0.2, 0.2 - g2 * 0.3, 0.9), D2.set(-0.6, 0.7 + g * 0.3, 0), a * 0.8 * smooth(0.4 + 0.7 * Math.sin(time * 0.47 + seed * 1.3)));
-        pose.turn(B.Head, AX, g * 0.06, a); pose.turn(B.Head, AY, g2 * 0.10, a);
-      } else if (act === 'handsup') { for (const sx of [1, -1]) { const s = pose.pos[sx > 0 ? B.LeftArm : B.RightArm]; pose.reach(sx > 0 ? B.LeftArm : B.RightArm, V[9].set(s.x + sx * 0.14, hd.y + 0.16 + Math.sin(time * 9 + sx) * 0.008, s.z + 0.06), V[11].set(sx, -0.6, -0.3), a); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.12, 1, 0.05), D2.set(0, 0, 1), a); } }
-      else if (act === 'cower') {
-        const L = pose.pos[B.LeftFoot].clone(), R = pose.pos[B.RightFoot].clone(); pose.hip.y -= 0.42 * a * restHip; pose.fk(); pose.turn(B.Spine, AX, 0.75, a); pose.turn(B.Neck, AX, 0.35, a);
-        pose.reach(B.LeftUpLeg, L, V[11].set(0.2, 0, 1)); pose.reach(B.RightUpLeg, R, V[11].set(-0.2, 0, 1));
-        for (const sx of [1, -1]) pose.reach(sx > 0 ? B.LeftArm : B.RightArm, V[9].copy(pose.pos[B.Head]).add(V[10].set(sx * 0.12, 0.14 + Math.sin(time * 17) * 0.006, 0.02)), V[11].set(sx, 0, 0.7), a);
-      } else if (act === 'sit') {
-        pose.hip.y += (0.50 - pose.hip.y) * a; pose.hip.z -= 0.10 * a; pose.fk(); pose.turn(B.Hips, AX, -0.10, a);
-        for (const sx of [1, -1]) { const s = sx > 0 ? 'Left' : 'Right', h = pose.pos[B[s + 'UpLeg']]; pose.reach(B[s + 'UpLeg'], V[9].set(h.x + sx * 0.05, 0.09, h.z + 0.44), V[11].set(sx * 0.12, 0.6, 1), a); pose.setWorld(B[s + 'Foot'], Q[7].copy(stand[B[s + 'Foot']]), a); pose.reach(B[s + 'Arm'], V[9].set(h.x + sx * 0.04, h.y + 0.12, h.z + 0.30), V[11].set(sx, -0.6, -0.5), a); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.22, -0.12, 1), D2.set(0, -1, 0), a); }
-      } else if (act === 'lean') { pose.turn(B.Hips, AX, -0.13, a); pose.reach(B.RightArm, V[9].set(0.12, ch.y - 0.02, ch.z + 0.2), V[11].set(-1, -0.6, 0.1), a); pose.reach(B.LeftArm, V[9].set(-0.10, ch.y + 0.03, ch.z + 0.23), V[11].set(1, -0.6, 0.1), a); }
-      else if (act === 'carry') pose.reach(B.LeftArm, V[9].set(LA.x + 0.10, LA.y - 0.52, LA.z + 0.02), V[11].set(0, 0, -1), a);
+      const ch = pose.pos[B.Spine2], hd = pose.pos[B.Head];
+      if (act === 'handsup') { for (const sx of [1, -1]) { const s = pose.pos[sx > 0 ? B.LeftArm : B.RightArm]; pose.reach(sx > 0 ? B.LeftArm : B.RightArm, V[9].set(s.x + sx * 0.14, hd.y + 0.16 + Math.sin(time * 9 + sx) * 0.008, s.z + 0.06), V[11].set(sx, -0.6, -0.3), a); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.12, 1, 0.05), D2.set(0, 0, 1), a); } }
+      else if (act === 'call' && w.over > 0.02) pose.reach(B.RightArm, V[9].set(-0.115, 0.045, 0.055).applyQuaternion(pose.world[B.Head]).add(hd), V[11].set(-0.9, -1, 0.3), a * w.over);
+      else if (act === 'cower') { pose.turn(B.Neck, AX, 0.35, a); for (const sx of [1, -1]) { pose.reach(sx > 0 ? B.LeftArm : B.RightArm, V[9].copy(pose.pos[B.Head]).add(V[10].set(sx * 0.11, 0.15 + Math.sin(time * 17) * 0.006, 0.03)), V[11].set(sx, 0, 0.7), a); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.7, 0.3, -0.6), D2.set(-sx * 0.4, -1, 0), a); } }
+      else if (act === 'lean') { pose.turn(B.Hips, AX, -0.13, a); pose.reach(B.RightArm, V[9].set(female ? 0.045 : 0.12, ch.y - 0.06, ch.z + 0.2), V[11].set(-1, -0.6, 0.1), a); pose.reach(B.LeftArm, V[9].set(female ? -0.03 : -0.10, ch.y - 0.01, ch.z + 0.23), V[11].set(1, -0.6, 0.1), a); }
     }
     // ---- melee
     const mp = loc === 'melee' && hp ? 1 : 0; approach('melee', mp, 26, dt);
@@ -452,21 +522,18 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     if (Math.abs(flinchP) + Math.abs(flinchY) > 0.004) { pose.turn(B.Spine1, AX, flinchP); pose.turn(B.Spine1, AY, flinchY); pose.turn(B.Head, AX, -flinchP * 0.6); }
     // ---- fingers and face
     if (detail) {
-      const busy = a > 0.35, loose = w.run > 0.45 ? HAND.fist : v > 0.4 ? HAND.relaxed : HAND.relaxed; let L: HandPose = loose, R: HandPose = loose;
-      if (busy) {
-        if (act === 'phone' || act === 'call') R = HAND.phone; else if (act === 'handsup') L = R = HAND.open; else if (act === 'sit') L = R = HAND.flat; else if (act === 'cower') L = R = HAND.flat; else if (act === 'carry') L = HAND.hook; else if (act === 'lean') L = R = HAND.loose;
-        else if (act === 'talk') { const g = Math.sin(time * 1.1 + seed * 2.3); R = g > 0.55 ? HAND.point : g > -0.3 ? HAND.open : HAND.relaxed; L = Math.sin(time * 0.9 + seed) > 0 ? HAND.open : HAND.relaxed; }
-      }
+      let L: HandPose | null = null, R: HandPose | null = null;                // null: the fingers come from the mocap
+      if (a > 0.35) { if (act === 'phone' || act === 'call') R = HAND.phone; else if (act === 'handsup') L = R = HAND.open; else if (act === 'cower') L = R = HAND.flat; else if (act === 'carry') R = HAND.hook; else if (act === 'lean') L = R = HAND.loose; }
       if (w.special > 0.4 || air) L = R = HAND.open;
       if (w.melee > 0.2) L = R = HAND.fist;
       if (armed) { R = HAND.pistol; if (long || w.aim > 0.3) L = HAND.support; }
-      detail.want[0] = L; detail.want[1] = R; detail.talking = act === 'talk' || act === 'call' ? a : 0; detail.laughing = laughing;
+      detail.want[0] = L; detail.want[1] = R; detail.talking = (act === 'talk' && mine && !joke) || act === 'call' ? a * (act === 'call' ? 0.8 : 1) : 0; detail.laughing = act === 'talk' && joke ? a : 0; detail.scared = act === 'cower' || act === 'handsup' || (v > 4 && !look.isProtagonist && !look.isPolice && !look.isSwat) ? 1 : 0;
     }
     write(); finish(dt);
   }
 
   const rigApi: HumanoidRig = {
-    root, bodyScaleGroup, contactShadow, cast, activity: 'none',
+    root, bodyScaleGroup, contactShadow, cast, activity: 'none', group: seed >> 1, turn: seed & 1, pace: own[1] * (0.94 + rnd(18) * 0.16),
     setMotionContext: (c) => { ctx = c; },
     applyPose: (p, dt) => { seated = false; update(Math.min(dt, 0.1), p); },
     setSeatedPose: (s = 0, d = true) => { seated = true; steer = s; driver = d; contactShadow.visible = false; bodyScaleGroup.scale.setScalar(0.88); gun.visible = phone.visible = bag.visible = false; seat(); },
@@ -474,7 +541,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     triggerMuzzleFlash: () => { flashT = 0.05; guns.flash.visible = true; guns.flash.rotation.z = Math.random() * 6; guns.flash.scale.setScalar(weapon === 'shotgun' ? 1.6 : 0.8 + Math.random() * 0.5); },
     triggerHitFlinch: (p = -0.34, y = (Math.random() - 0.5) * 0.45) => { flinchP = p; flinchY = y; },
     updateMuzzleFlash: (dt) => { if (flashT > 0 && (flashT -= dt) <= 0) guns.flash.visible = false; },
-    dispose: () => { disposed = true; material?.dispose(); contactShadow.geometry.dispose(); (contactShadow.material as THREE.Material).dispose(); root.removeFromParent(); },
+    dispose: () => { disposed = true; if (material) { skin?.users.delete(material); material.dispose(); } contactShadow.geometry.dispose(); (contactShadow.material as THREE.Material).dispose(); root.removeFromParent(); },
   };
   rigApi.setWeapon('unarmed'); gun.visible = false;
   return rigApi;

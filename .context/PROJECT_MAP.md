@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2026-12-31 19:10 · 13 files · ~8,542 tokens_
+_llm_extractor v3.0 · 2027-01-01 15:41 · 13 files · ~9,155 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 32, py 13, tsx 8, json 4, js 4, md 3, bash 2, html 1, yaml 1, css 1
+**Files:** ts 34, py 13, tsx 9, js 7, md 4, json 4, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -14,29 +14,30 @@ _llm_extractor v3.0 · 2026-12-31 19:10 · 13 files · ~8,542 tokens_
 GTA-ouail/
   .github/workflows/
     ai-context-map.yml
-  public/draco/ (1 files omitted)
+  public/ (2 files omitted)
   scripts/ (2 files omitted)
   src/
     components/
-      CityMap.tsx [sig]
       GraphicsDrawer.tsx [sig]
       MinimapRadar.tsx [sig]
+      NoWebGl.tsx [sig]
       TitleScreen.tsx [sig]
+      CityMap.tsx [omitted]
       GameHud.tsx [omitted]
       StatusModal.tsx [omitted]
     game/
       oujda/ (7 files omitted)
       vehicleModels.ts [sig]
-      … +23 files omitted
+      … +25 files omitted
     App.tsx [sig]
     index.css
     main.tsx
   tools/
-    characters/ (3 files omitted)
+    characters/ (5 files omitted)
     oujda/
       facade_models.py [sig]
       … +10 files omitted
-    vehicles/ (1 files omitted)
+    vehicles/ (2 files omitted)
     README.md
   index.html
   vite.config.ts [sig]
@@ -145,6 +146,7 @@ import { REALISTIC_GRAPHICS_DEFAULTS } from './game/realismPipeline';
 import { HudSnapshot } from './game/types';
 import { TitleScreen } from './components/TitleScreen';
 import { GameHud } from './components/GameHud';
+import { NoWebGl, hasWebGl } from './components/NoWebGl';
 import { StatusModal } from './components/StatusModal';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -264,35 +266,10 @@ import './index.css';
 createRoot(document.getElementById('root')!).render(<App />);
 ```
 
-### src/components/CityMap.tsx · signatures only
-```tsx
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { HudSnapshot } from '../game/types';
-import { MAP_BOUNDS, MapView, drawMap, drawRoute, routeColor } from '../game/mapDraw';
-import { oujda } from '../game/oujda/oujdaWorld';
-import { DISTRICTS } from '../game/worldData';
-
-interface CityMapProps {
-  hud: HudSnapshot;
-  onSetWaypoint: (p: { x: number; z: number } | null) => void;
-}
-const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
-
-export function CityMap({ hud, onSetWaypoint }: CityMapProps) { … }
-        {hud.gps?.custom && (
-          <button type="button" onClick={() => onSetWaypoint(null)} className="px-3 py-1.5 border border-white/20 font-semibold hover:bg-white/10 cursor-pointer">
-            Clear destination
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-```
-
 ### src/components/GraphicsDrawer.tsx · signatures only
 ```tsx
 import { Sliders, X } from 'lucide-react';
+import { QualityChoice, saveChoice, savedChoice } from '../game/quality';
 import { GraphicsSettings } from '../game/types';
 
 interface GraphicsDrawerProps {
@@ -305,6 +282,8 @@ interface GraphicsDrawerProps {
   onSetSensitivity: (value: number) => void;
   onToggleMouseAim: () => void;
 }
+
+const CHOICES: QualityChoice[] = ['auto', 'low', 'medium', 'high'];
 
 const TOGGLES: { key: keyof Omit<GraphicsSettings, 'exposure'>; label: string; desc: string }[] = [
   { key: 'interiorMapping', label: '3D Interior Mapping', desc: 'Parallax virtual rooms inside skyscrapers' },
@@ -340,6 +319,19 @@ interface MinimapRadarProps {
 }
 
 export function MinimapRadar({ hud, onOpenMap }: MinimapRadarProps) { … }
+```
+
+### src/components/NoWebGl.tsx · signatures only
+```tsx
+export function hasWebGl(): boolean { … }
+
+const STEPS: [string, string][] = [
+  ['1', 'F Chrome, 7ell chrome://settings/system'],
+  ['2', 'Ch3el "Use graphics acceleration when available"'],
+  ['3', 'Wrek 3la Relaunch, mn b3d rje3 l had la page'],
+];
+
+export function NoWebGl() { … }
 ```
 
 ### src/components/TitleScreen.tsx · signatures only
@@ -394,6 +386,7 @@ export interface VehicleRig {
   headlightBeams: THREE.Mesh[];
   contactShadow: THREE.Mesh;
   setDoorOpen: (openRatio: number) => void;
+  setDetail: (near: boolean, shadow: boolean) => void;
   dispose: () => void;
 }
 interface VehicleTextureBag { contactShadowMap: THREE.Texture }
@@ -435,7 +428,7 @@ const FILE: Partial<Record<VehicleBrand, string>> = { g63: 'suv' };
 
 const LAMPS = ['headlight', 'brake', 'reverse', 'blinker_l', 'blinker_r', 'siren_red', 'siren_blue', 'sign'];
 type Part = 'paint' | 'glass' | 'solid' | 'lamp';
-interface Baked { body: Partial<Record<Part, THREE.BufferGeometry>>; wheels: { geo: THREE.BufferGeometry; x: number; y: number; z: number; front: boolean }[]; door?: { parts: Partial<Record<Part, THREE.BufferGeometry>>; x: number; z: number }; hole?: THREE.BufferGeometry }
+interface Baked { body: Partial<Record<Part, THREE.BufferGeometry>>; wheels: { geo: THREE.BufferGeometry; x: number; y: number; z: number; front: boolean }[]; door?: { parts: Partial<Record<Part, THREE.BufferGeometry>>; x: number; z: number }; hole?: THREE.BufferGeometry; far?: THREE.BufferGeometry }
 
 class Soup {
   p: number[] = []; n: number[] = []; c: number[] = []; k: number[] = []; i: number[] = [];
@@ -445,6 +438,7 @@ class Soup {
 }
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const cache = new Map<string, Promise<Baked>>();
+function farModel(nodes: Map<string, Record<string, Soup>>, b: Baked): THREE.BufferGeometry { … }
 function loadBaked(file: string): Promise<Baked> { … }
 export const preloadVehicles = (brands: VehicleBrand[]) => Promise.allSettled(brands.filter((b) => VEHICLE_SPECS[b].kind !== 'helicopter' && b !== 'ferrari').map((b) => loadBaked(FILE[b] ?? b)));
 
@@ -579,6 +573,9 @@ function buildSculptedHelicopter(
   return { heliGroup, mainRotor, tailRotor };
 }
 
+let liteCars = false;
+export const setVehicleQuality = (lite: boolean) => { … };
+
 export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures: VehicleTextureBag, castShadow = true): VehicleRig { … }
 ```
 
@@ -594,17 +591,18 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 | Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
 | Oujda: streets, blocks, stadium, landmarks, facades modelled and baked in Blender | `oujda/build.sh <python> <work dir> <node dir> <scan pictures dir> [fast]` | `public/world/oujda/` |
 | Light panoramas | `oujda/environments.py <work>/env <out>` | `public/world/env/` |
-| CMU motion takes for the people, as `cmu.json` in the mocap dir | `characters/cmu_takes.py <ara3d package>/dist/index.js <mocap dir>/cmu.json` | (input of the next step) |
-| People (19 characters with fingers, face bones and strand hair from `characters/hair.py`, shared animation clips) | `characters/build_characters.py <makehuman data> <mocap dir> <2k textures dir> <out>`, then `oujda/compress.mjs` | `public/models/people/` |
+| People: 35 Rocketbox avatars to one skeleton with fingers and face bones, 3 levels of detail each, 2K atlases | `characters/build_people.py` (see its header), then `characters/textures.mjs` for the WebP sizes of each quality class and `oujda/compress.mjs` | `public/models/people/<name>.glb`, `<name>_{c,n}<size>.webp` |
+| People: 89 motion capture clips with fingers | `characters/build_clips.py` (see its header; the armed stance is taken over from the existing `clips.bin`) | `public/models/people/clips.bin` |
+| Light copy of a detailed car | `vehicles/lite.mjs in.glb out.glb 0.07` | `public/models/vehicles/ferrari_lite.glb` |
 | Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
 
 `n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places. A second extract in `<work>/ext/` is merged by id (the quarter around the Stade d'Honneur).
 `oujda/stadium.py` holds the Stade d'Honneur, measured from aerial photographs; missing streets of houses are filled in along the real street grid.
 The bridge between Solaris and Oujda, the coast, shop signs and building facades are invented; street layout, street names, building footprints and landmark positions come from the map data.
 
-URL switches: `?autostart=1`, `?city=solaris`, `?quality=low|high`.
+URL switches: `?autostart=1`, `?city=solaris`, `?quality=software|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
-Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts`
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts`
 ```
 
 ### tools/oujda/facade_models.py · signatures only
@@ -699,8 +697,55 @@ SHOPS = [("Boulangerie El Baraka", "مخبزة البركة", (150, 40, 32)), ("
   ("Épices du Souk", "عطارة السوق", (156, 72, 28)), ("Babouches & Cuir", "بلغة وجلد", (104, 62, 34)), ("Chaussures Sport", "أحذية رياضية", (26, 34, 48))]
 def sign(fr, ar, c):
     ...
-def stock(x0, x1, y0, y1, z, kind):
-    """goods on shelves"""
+C3 = lambda c, k=1.0: "#%d,%d,%d" % tuple(int(max(0, min(255, v * k))) for v in c)
+def shelf(x0, x1, y, z, m="wood", d=.28): bx(m, x0, x1, y - .03, y, z - d, z + .02)
+def rows(x0, x1, y0, y1, n, z, m="wood"):
+    ...
+def panel(x0, x1, y0, y1, z, m): bx(m, x0, x1, y0, y1, z - .30, z - .28)
+def bottle(x, y, h, c, z): r = h * .13; bev(c, x - r, x + r, y, y + h * .66, z - .14, z - .04, r * .5); bx(c, x - r * .38, x + r * .38, y + h * .62, y + h * .93, z - .11, z - .07); bx("#235,230,214", x - r * 1.01, x + r * 1.01, y + h * .2, y + h * .46, z - .05, z - .036); bx("#40,40,44", x - r * .45, x + r * .45, y + h * .93, y + h, z - .12, z - .06)
+def can(x, y, c, z, h=.13, r=.042): bev(c, x - r, x + r, y, y + h, z - .14, z - .03, .018); bx("#205,206,204", x - r, x + r, y + h, y + h + .010, z - .13, z - .04); bx("#238,232,214", x - r * .7, x + r * .7, y + h * .3, y + h * .62, z - .04, z - .027)
+def heap(x, y, w, c, z, n=3, r=.045):
+    ...
+def vitrine(x0, x1, z, fill, top=.95, m="alu"):
+    """glass counter lit from inside"""
+    ...
+def bread(x0, x1, y0, y1, z):
+    ...
+def cakes(x0, x1, y, z):
+    ...
+def pastry(x0, x1, y0, y1, z):
+    ...
+def pharmacy(x0, x1, y0, y1, z):
+    ...
+def grocery(x0, x1, y0, y1, z):
+    ...
+def salon(x0, x1, y0, y1, z):
+    ...
+def fabrics(x0, x1, y0, y1, z):
+    ...
+def snack(x0, x1, y0, y1, z):
+    ...
+def jewels(x0, x1, y0, y1, z):
+    ...
+def hardware(x0, x1, y0, y1, z):
+    ...
+def spices(x0, x1, y0, y1, z):
+    ...
+def slippers(x0, x1, y0, y1, z):
+    ...
+def books(x0, x1, y0, y1, z):
+    ...
+def cafe(x0, x1, y0, y1, z):
+    ...
+def pottery(x0, x1, y0, y1, z):
+    ...
+BACK = {0: bread, 1: cafe, 2: pharmacy, 4: grocery, 5: salon, 6: fabrics, 7: snack, 8: books, 9: jewels, 10: pastry, 11: hardware, 12: spices, 13: slippers}
+def crates(x0, x1):
+    """fruit in boxes, tipped towards the street"""
+    ...
+def sacks(x0, x1):
+    ...
+def front(i, x0, x1):
     ...
 def lantern(x, y, z=.12):
     ...
@@ -734,5 +779,5 @@ if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 56 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (176 KB)
+- omitted (budget): 63 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (181 KB)

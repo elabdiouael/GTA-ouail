@@ -18,25 +18,27 @@ export interface Quality {
   blocks: number; detail: number; props: number; parked: number; lawn: boolean;
   /** how far cars keep all their parts (m) */
   cars: number;
+  /** how far the people inside cars are drawn (m) */
+  drivers: number;
   peds: number; traffic: number;
   people: PeopleQuality;
 }
 
 export const QUALITY: Record<Tier, Quality> = {
-  software: { tier: 'software', pixels: 9e5, minRatio: 1, post: false, msaa: false, shadow: 0, shadowArea: 0, shadowEvery: 1, layers: 256, relief: false, lite: true, anisotropy: 1, blocks: 520, detail: 0, props: 110, parked: 70, lawn: false, cars: 20, peds: 14, traffic: 14, people: PEOPLE_QUALITY.low },
-  mini: { tier: 'mini', pixels: 7.5e5, minRatio: 0.6, post: false, msaa: false, shadow: 0, shadowArea: 0, shadowEvery: 1, layers: 512, relief: false, lite: true, anisotropy: 1, blocks: 460, detail: 60, props: 110, parked: 60, lawn: false, cars: 16, peds: 13, traffic: 10, people: PEOPLE_QUALITY.low },
-  low: { tier: 'low', pixels: 1.05e6, minRatio: 0.5, post: false, msaa: false, shadow: 1024, shadowArea: 42, shadowEvery: 3, layers: 512, relief: false, lite: true, anisotropy: 2, blocks: 620, detail: 90, props: 150, parked: 90, lawn: false, cars: 22, peds: 20, traffic: 16, people: PEOPLE_QUALITY.low },
-  medium: { tier: 'medium', pixels: 1.9e6, minRatio: 0.55, post: false, msaa: true, shadow: 2048, shadowArea: 65, shadowEvery: 2, layers: 512, relief: true, lite: false, anisotropy: 4, blocks: 800, detail: 130, props: 210, parked: 130, lawn: true, cars: 32, peds: 30, traffic: 24, people: PEOPLE_QUALITY.medium },
-  high: { tier: 'high', pixels: 3.7e6, minRatio: 0.6, post: true, msaa: true, shadow: 2048, shadowArea: 95, shadowEvery: 1, layers: 1024, relief: true, lite: false, anisotropy: 16, blocks: 1000, detail: 170, props: 270, parked: 170, lawn: true, cars: 48, peds: 42, traffic: 32, people: PEOPLE_QUALITY.high },
+  software: { tier: 'software', pixels: 5e5, minRatio: 0.6, post: false, msaa: false, shadow: 0, shadowArea: 0, shadowEvery: 1, layers: 256, relief: false, lite: true, anisotropy: 1, blocks: 520, detail: 0, props: 110, parked: 70, lawn: false, cars: 20, drivers: 14, peds: 14, traffic: 14, people: PEOPLE_QUALITY.low },
+  mini: { tier: 'mini', pixels: 7e5, minRatio: 0.6, post: false, msaa: false, shadow: 0, shadowArea: 0, shadowEvery: 1, layers: 512, relief: false, lite: true, anisotropy: 1, blocks: 460, detail: 60, props: 110, parked: 60, lawn: false, cars: 16, drivers: 12, peds: 13, traffic: 10, people: PEOPLE_QUALITY.low },
+  low: { tier: 'low', pixels: 1.15e6, minRatio: 0.5, post: false, msaa: false, shadow: 1024, shadowArea: 42, shadowEvery: 3, layers: 512, relief: false, lite: true, anisotropy: 2, blocks: 620, detail: 90, props: 150, parked: 90, lawn: false, cars: 22, drivers: 20, peds: 20, traffic: 16, people: PEOPLE_QUALITY.low },
+  medium: { tier: 'medium', pixels: 1.9e6, minRatio: 0.55, post: false, msaa: true, shadow: 2048, shadowArea: 65, shadowEvery: 2, layers: 512, relief: true, lite: false, anisotropy: 4, blocks: 800, detail: 130, props: 210, parked: 130, lawn: true, cars: 32, drivers: 36, peds: 30, traffic: 24, people: PEOPLE_QUALITY.medium },
+  high: { tier: 'high', pixels: 3.7e6, minRatio: 0.6, post: true, msaa: true, shadow: 2048, shadowArea: 95, shadowEvery: 1, layers: 1024, relief: true, lite: false, anisotropy: 16, blocks: 1000, detail: 170, props: 270, parked: 170, lawn: true, cars: 48, drivers: 60, peds: 42, traffic: 32, people: PEOPLE_QUALITY.high },
 };
 
 /** Guesses the class of a card from the name the browser reports. Phones start low: that looks nearly the same on a small screen, stays cool and fits their memory. */
 export function tierOf(gpu: string, touch = false): Tier {
   if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpu)) return 'software';
-  if (touch) return /adreno[^\d]*(7[3-9]\d|8\d\d)|immortalis|apple m\d/i.test(gpu) ? 'medium' : 'low';
+  if (touch) return 'low';
   const strong = /\brtx\b|gtx\s*(10[678]0|16\d0|[2-9]0[678]0)|titan|quadro rtx|radeon\s*(tm\s*)?(\(tm\)\s*)?(rx\s*(5[6-9]0|vega|[5-9]\d{3})|pro w|vii)|\barc(\(tm\))?\s*[ab]\d{3}|apple m\d/i.test(gpu);
   if (strong) return 'high';
-  if (/intel.*\b(hd|uhd|gma|4 series)\b|intel(\(r\))?\s*graphics|mali|powervr|videocore|adreno[^\d]*[2-6]\d\d|geforce\s*(gt\b|g\d|9\d{3}|8\d{2}m|9[1-4]0m|[6-7]\d{2}m?|mx1)|radeon[^\d]*(hd|r[2-7]\b|[3-8]\d{3}[mg]\b)/i.test(gpu)) return 'low';
+  if (/intel.*\b(hd|uhd|gma|iris|4 series)\b|intel(\(r\))?\s*graphics|radeon(\s*\(tm\))?\s*(vega\s*\d*\s*)?graphics|mali|powervr|videocore|adreno[^\d]*[2-6]\d\d|geforce\s*(gt\b|g\d|9\d{3}|8\d{2}m|9[1-4]0m|[6-7]\d{2}m?|mx1)|radeon[^\d]*(hd|r[2-7]\b|[3-8]\d{3}[mg]\b)/i.test(gpu)) return 'low';
   return 'medium';
 }
 
@@ -54,7 +56,6 @@ export function detectQuality(): { quality: Quality; fixed: boolean; gpu: string
   if (Object.hasOwn(QUALITY, forced)) return { quality: QUALITY[forced as Tier], fixed: true, gpu };
   const touch = matchMedia('(pointer: coarse)').matches, memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 8;
   let tier: Tier = gl ? tierOf(gpu, touch) : 'software';
-  if (touch && memory <= 4 && tier === 'medium') tier = 'low';
   if (touch && memory <= 2 && tier === 'low') tier = 'mini';
   return { quality: QUALITY[tier], fixed: false, gpu };
 }

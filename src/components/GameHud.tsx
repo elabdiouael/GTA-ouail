@@ -41,64 +41,27 @@ export function GameHud(props: GameHudProps) {
 
 /** Dynamic crosshair, hit markers and the health of whoever is in the sights. */
 function AimCrosshair({ hud }: { hud: HudSnapshot }) {
-  if (!(!hud.inVehicle && (hud.weapon !== 'unarmed' || hud.mouseAimLocked))) return null;
+  if (hud.inVehicle || hud.weapon === 'unarmed') return null;
+  const hit = hud.hitFeedback, on = hud.aimTargetZone;
+  const color = on === 'head' ? '#ef4444' : on === 'body' ? '#f97316' : '#ffffff';
+  const show = hud.aiming || on !== 'none';
   return (
-    <div
-      data-testid="aim-crosshair"
-      className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
-    >
-      <div className="relative flex items-center justify-center">
-        <svg viewBox="0 0 28 28" className="w-7 h-7">
-          {(() => {
-            const color =
-              hud.aimTargetZone === 'head'
-                ? '#ef4444'
-                : hud.aimTargetZone === 'body'
-                ? '#f59e0b'
-                : hud.crouching
-                ? '#38bdf8'
-                : '#ffffff';
-            return (
-              <>
-                <circle cx="14" cy="14" r="2.2" fill={color} stroke="#0b0e14" strokeWidth="1.2" />
-                <line x1="14" y1="3" x2="14" y2="8.5" stroke={color} strokeWidth="1.4" />
-                <line x1="14" y1="19.5" x2="14" y2="25" stroke={color} strokeWidth="1.4" />
-                <line x1="3" y1="14" x2="8.5" y2="14" stroke={color} strokeWidth="1.4" />
-                <line x1="19.5" y1="14" x2="25" y2="14" stroke={color} strokeWidth="1.4" />
-              </>
-            );
-          })()}
-          {hud.hitFeedback && (
-            <g stroke={hud.hitFeedback.zone === 'head' ? '#ef4444' : '#fbbf24'} strokeWidth="2.1">
-              <line x1="6" y1="6" x2="10.5" y2="10.5" />
-              <line x1="22" y1="6" x2="17.5" y2="10.5" />
-              <line x1="6" y1="22" x2="10.5" y2="17.5" />
-              <line x1="22" y1="22" x2="17.5" y2="17.5" />
-            </g>
-          )}
-        </svg>
-
-        {hud.hitFeedback && (
-          <div
-            key={hud.hitFeedback.seq}
-            data-testid="hit-damage-callout"
-            className={`absolute left-8 top-1/2 -translate-y-1/2 whitespace-nowrap font-display font-extrabold tracking-wide hud-num-stroke ${
-              hud.hitFeedback.zone === 'head' ? 'text-red-500 text-lg' : 'text-amber-300 text-sm'
-            }`}
-          >
-            {hud.hitFeedback.zone === 'head' ? `HEAD -${hud.hitFeedback.damage}` : `-${hud.hitFeedback.damage}`}
-          </div>
-        )}
+    <div data-testid="aim-crosshair" className="fixed left-1/2 top-1/2 pointer-events-none">
+      {/* the engine writes the real spread into --s every frame */}
+      <div id="reticle" className="reticle" data-full={show ? '1' : ''} data-ring={hud.weapon === 'shotgun' ? '1' : ''} style={{ color }}>
+        <i /><b /><b /><b /><b />
       </div>
-
-      {hud.aimTargetHp !== null && (
-        <div className="mt-1.5 w-12 bg-[#0b0e14]/85 border border-white/25 p-[1px]">
-          <div
-            className={`h-1 transition-all duration-100 ${
-              hud.aimTargetZone === 'head' ? 'bg-red-500' : 'bg-amber-400'
-            }`}
-            style={{ width: `${Math.max(0, Math.min(100, hud.aimTargetHp))}%` }}
-          />
+      {hit && (
+        <svg key={hit.seq} viewBox="0 0 28 28" className="reticle-hit" stroke={hit.down ? '#ef4444' : hit.zone === 'head' ? '#fbbf24' : '#ffffff'} strokeWidth={hit.down ? 3 : 2.2} strokeLinecap="round">
+          <path d="M5 5 L10 10 M23 5 L18 10 M5 23 L10 18 M23 23 L18 18" />
+        </svg>
+      )}
+      {hit?.zone === 'head' && <div data-testid="hit-damage-callout" key={`d${hit.seq}`} className="absolute left-7 -top-3 whitespace-nowrap font-display font-extrabold text-lg text-red-500 hud-num-stroke">{`HEAD -${hit.damage}`}</div>}
+      {hud.aimBlocked && hud.aiming && <svg viewBox="0 0 20 20" className="reticle-blocked" stroke="#ef4444" strokeWidth="3" strokeLinecap="round"><path d="M4 4 L16 16 M16 4 L4 16" /></svg>}
+      {hud.reloading && <div className="absolute top-6 -translate-x-1/2 text-[11px] font-bold tracking-wider uppercase text-white hud-text-stroke">Reloading</div>}
+      {hud.aimTargetHp !== null && hud.aiming && (
+        <div className="absolute top-5 -translate-x-1/2 w-10 bg-[#0b0e14]/70 p-[1px]">
+          <div className="h-[3px]" style={{ width: `${Math.max(0, Math.min(100, hud.aimTargetHp))}%`, background: color }} />
         </div>
       )}
     </div>
@@ -179,6 +142,9 @@ function PhoneHud({ hud, graphicsOpen, onToggleGraphics, onUpdateGraphics, onPau
         crouching={hud.crouching}
         police={police}
         canEnter={hud.interactPrompt !== null}
+        cover={hud.inCover ? 'in' : hud.canCover ? 'near' : 'none'}
+        aiming={hud.aimHeld}
+        lowAmmo={armed && !hud.reloading && hud.ammo <= ({ pistol: 4, carbine: 10, shotgun: 3, unarmed: 0 })[hud.weapon]}
         onMove={onVirtualMove}
         onLook={onVirtualLook}
         onAction={onTriggerAction}
@@ -507,6 +473,9 @@ function DesktopHud({
             </button>
           )}
 
+          {hud.canCover && (
+            <div data-testid="cover-prompt" className="bg-[#0b0e14]/88 border border-sky-400/60 px-4 py-1.5 text-sm font-semibold text-white">[Q] Take cover</div>
+          )}
           {hud.interactPrompt && (
             <button
               type="button"
@@ -600,7 +569,7 @@ function DesktopHud({
             </div>
           ) : (
             <div className="text-right text-[11px] text-slate-200/85 hud-text-stroke hidden sm:block">
-              [Ctrl] Crouch · [C] Slide/Roll · [Space] Hood Vault · [1-4] Weapons · [E] Drive · [P] Mechanic
+              [Q] Cover · [Ctrl] Crouch · [C] Slide/Roll · [Space] Hood Vault · [1-4] Weapons · [E] Drive · [P] Mechanic
             </div>
           )}
         </div>

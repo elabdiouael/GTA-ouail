@@ -12,16 +12,22 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { HAND, HandPose, PersonDetail } from './peopleDetail';
+import type { Body, Grip } from './carScene';
 import { HumanoidPose, LocomotionState, WeaponId } from './types';
 
-export type VehicleTransitionPhase = 'approach' | 'open_door' | 'enter' | 'close_door' | 'exit_open' | 'exit_step';
-export interface VehicleTransitionState { phase: VehicleTransitionPhase; progress: number }
+/** Behind cover: back against it, how low to stay, and a gun held round or over it without looking (direction in the body's own frame). */
+export interface CoverStance { low: boolean; side: number; blind: { x: number; y: number; z: number; over: boolean } | null }
+/** A body placed in the world by choreography (see carScene.ts): same fields, world positions, `face` as the root's heading. */
+export type Puppet = Body;
+/** Keeps a hand on something in the world, whatever the rest of the body does. */
+export interface HandGoal { x: number; y: number; z: number; k: number; grip: Grip }
 export interface HumanoidMotionContext {
   locomotion: LocomotionState;
   horizSpeed: number; forwardNorm: number; strafeNorm: number; turnRate: number; accelLean: number;
   aiming: boolean; crouching: boolean; recoil: number; verticalVelocity: number;
   rollProgress: number; slideProgress: number; vaultProgress: number; knockdownProgress: number;
-  vehicleTransition?: VehicleTransitionState | null;
+  /** exact pitch of the weapon (down is positive), sideways lean of the torso while peeking */
+  aimPitch?: number; lean?: number; cover?: CoverStance | null;
 }
 /** What a bystander is busy with while standing or walking. */
 export type Activity = 'none' | 'phone' | 'call' | 'talk' | 'sit' | 'cower' | 'handsup' | 'dance' | 'lean' | 'carry' | 'clap' | 'wave';
@@ -50,6 +56,14 @@ export interface HumanoidRig {
   setMotionContext: (ctx: HumanoidMotionContext) => void;
   applyPose: (pose: HumanoidPose, dt: number) => void;
   setSeatedPose: (steerAngle?: number, driver?: boolean) => void;
+  /** acts out one moment of a scene; the root is moved along */
+  act: (b: Puppet, dt: number, scared?: number) => void;
+  /** left and right hand goals, null when free */
+  reach: [HandGoal | null, HandGoal | null];
+  /** world position of a joint as last posed */
+  joint: (name: 'LeftArm' | 'RightArm' | 'LeftForeArm' | 'RightForeArm' | 'LeftHand' | 'RightHand' | 'Spine2' | 'Head', out: THREE.Vector3) => THREE.Vector3;
+  /** where the bullet leaves the gun */
+  muzzle: (out: THREE.Vector3) => THREE.Vector3;
   setWeapon: (weapon: WeaponId) => void;
   triggerMuzzleFlash: () => void;
   triggerHitFlinch: (pitchKick?: number, yawKick?: number) => void;
@@ -123,11 +137,11 @@ class Player {
 }
 
 // ---------------------------------------------------------------- bodies and their textures
-export interface PeopleQuality { /** 0: 512 px, 1: 1024 px */ tex: 0 | 1; /** normal maps: 0 none, 1: 512 px, 2: 1024 px */ normal: 0 | 1 | 2; /** how many faces may use the 2048 px atlas when the camera is close */ hi: number; /** distances (m) where the lighter models take over */ lod: [number, number]; shadow: number; anisotropy: number }
+export interface PeopleQuality { /** 0: 512 px, 1: 1024 px */ tex: 0 | 1; /** normal maps: 0 none, 1: 512 px, 2: 1024 px */ normal: 0 | 1 | 2; /** how many faces may use the 2048 px atlas when the camera is close */ hi: number; /** distances (m) where the lighter models take over */ lod: [number, number]; shadow: number; anisotropy: number; /** how far people are drawn (m) */ far: number; /** beyond these distances (m) they move at half and at a quarter of the frame rate */ pace: [number, number] }
 export const PEOPLE_QUALITY: Record<'low' | 'medium' | 'high', PeopleQuality> = {
-  low: { tex: 0, normal: 0, hi: 0, lod: [4.5, 15], shadow: 0, anisotropy: 1 },
-  medium: { tex: 1, normal: 1, hi: 1, lod: [7, 22], shadow: 18, anisotropy: 2 },
-  high: { tex: 1, normal: 2, hi: 5, lod: [11, 32], shadow: 45, anisotropy: 8 },
+  low: { tex: 0, normal: 0, hi: 0, lod: [4.5, 15], shadow: 0, anisotropy: 1, far: 95, pace: [20, 42] },
+  medium: { tex: 1, normal: 1, hi: 1, lod: [7, 22], shadow: 18, anisotropy: 2, far: 120, pace: [32, 60] },
+  high: { tex: 1, normal: 2, hi: 5, lod: [11, 32], shadow: 45, anisotropy: 8, far: 135, pace: [42, 80] },
 };
 let quality = PEOPLE_QUALITY.high;
 /** Textures that are already loaded keep their size; everything else follows at once. */
@@ -226,13 +240,36 @@ class Pose {
 }
 
 // ---------------------------------------------------------------- weapons
-let weaponMats: { metal: THREE.Material; dark: THREE.Material; wood: THREE.Material; flash: THREE.MeshBasicMaterial } | null = null;
+let armoury: { pistol: THREE.Group; carbine: THREE.Group; shotgun: THREE.Group; flash: THREE.Group } | null = null;
+/** Every hand holds the same few meshes: one per material, geometry shared by everybody. */
 function weaponMeshes() {
+  if (!armoury) {
+    const raw = buildWeapons(), pack = (g: THREE.Group) => {
+      const out = new THREE.Group(), by = new Map<THREE.Material, THREE.BufferGeometry[]>();
+      for (const c of g.children as THREE.Mesh[]) { c.updateMatrix(); const q = c.material as THREE.Material; by.set(q, [...(by.get(q) ?? []), c.geometry.toNonIndexed().applyMatrix4(c.matrix)]); }
+      for (const [mat, l] of by) { const q = new THREE.Mesh(mergeGeometries(l)!, mat); q.castShadow = true; q.matrixAutoUpdate = false; out.add(q); }
+      return out;
+    };
+    armoury = { pistol: pack(raw.pistol), carbine: pack(raw.carbine), shotgun: pack(raw.shotgun), flash: raw.flash };
+  }
+  return { pistol: armoury.pistol.clone(), carbine: armoury.carbine.clone(), shotgun: armoury.shotgun.clone(), flash: armoury.flash.clone() };
+}
+/** a soft six-pointed star: bright in the middle, black (nothing, when added) before the edge */
+function flare(): THREE.Texture {
+  const n = 48, d = new Uint8Array(n * n * 4);
+  for (let i = 0; i < n * n; i++) {
+    const x = ((i % n) + 0.5) / n * 2 - 1, y = (((i / n) | 0) + 0.5) / n * 2 - 1, r = Math.hypot(x, y), ray = Math.abs(Math.cos(Math.atan2(y, x) * 3)) ** 5;
+    const v = Math.min(1, Math.max(0, 1 - r / (0.32 + 0.66 * ray)) ** 1.5 * 1.7); d[i * 4] = 255 * v; d[i * 4 + 1] = 255 * v ** 1.25; d[i * 4 + 2] = 255 * v ** 2; d[i * 4 + 3] = 255;
+  }
+  const t = new THREE.DataTexture(d, n, n); t.magFilter = t.minFilter = THREE.LinearFilter; t.needsUpdate = true; return t;
+}
+let weaponMats: { metal: THREE.Material; dark: THREE.Material; wood: THREE.Material; flash: THREE.MeshBasicMaterial } | null = null;
+function buildWeapons() {
   weaponMats ??= {
     metal: new THREE.MeshStandardMaterial({ color: 0x2a2d33, metalness: 0.85, roughness: 0.34, name: 'gun_metal' }),
     dark: new THREE.MeshStandardMaterial({ color: 0x121316, metalness: 0.2, roughness: 0.7, name: 'gun_polymer' }),
     wood: new THREE.MeshStandardMaterial({ color: 0x5a3820, roughness: 0.6, name: 'gun_wood' }),
-    flash: new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+    flash: new THREE.MeshBasicMaterial({ color: 0xffc46a, map: flare(), transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
   };
   const m = weaponMats, box = (g: THREE.Group, w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material, rx = 0) => { const q = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); q.position.set(x, y, z); q.rotation.x = rx; q.castShadow = true; g.add(q); };
   const tube = (g: THREE.Group, r: number, l: number, y: number, z: number, mat: THREE.Material) => { const q = new THREE.Mesh(new THREE.CylinderGeometry(r, r, l, 10), mat); q.rotation.x = Math.PI / 2; q.position.set(0, y, z); q.castShadow = true; g.add(q); };
@@ -296,6 +333,8 @@ function personMaterial(skin: Skin, look: Look): THREE.MeshStandardMaterial {
   return m;
 }
 
+/** what every person has, made once */
+let kit: { phone: THREE.BufferGeometry; phoneMat: THREE.Material; shade: THREE.BufferGeometry; shadeMat: THREE.MeshBasicMaterial } | null = null;
 export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: THREE.Texture | null, castShadow = true): HumanoidRig {
   const seed = look.seed ?? ++castCursor;
   const rnd = (k: number) => { const v = Math.sin(seed * 78.233 + k * 37.719) * 43758.5453; return v - Math.floor(v); };
@@ -305,19 +344,20 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   const root = new THREE.Group(), bodyScaleGroup = new THREE.Group();
   root.add(bodyScaleGroup);
   const size = look.heightScale ?? (look.isProtagonist || look.isPolice || look.isSwat ? 1 : 0.96 + rnd(3) * 0.08);
-  const contactShadow = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.05), new THREE.MeshBasicMaterial({ map: contactShadowMap, transparent: true, opacity: 0.5, depthWrite: false, color: contactShadowMap ? 0xffffff : 0x000000 }));
-  contactShadow.rotation.x = -Math.PI / 2; contactShadow.position.y = 0.025; root.add(contactShadow);
 
   const guns = weaponMeshes(), gun = new THREE.Group(); gun.add(guns.pistol, guns.carbine, guns.shotgun, guns.flash);
   let weapon: WeaponId = 'unarmed', flashT = 0;
-  const phone = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.142, 0.009), new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.25, emissive: 0x6f9fd0, emissiveIntensity: 0.05 }));
+  kit ??= { phone: new THREE.BoxGeometry(0.068, 0.142, 0.009), phoneMat: new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.25, emissive: 0x6f9fd0, emissiveIntensity: 0.05 }), shade: new THREE.PlaneGeometry(1.05, 1.05), shadeMat: new THREE.MeshBasicMaterial({ map: contactShadowMap, transparent: true, opacity: 0.5, depthWrite: false, color: contactShadowMap ? 0xffffff : 0x000000 }) };
+  const contactShadow = new THREE.Mesh(kit.shade, kit.shadeMat); contactShadow.rotation.x = -Math.PI / 2; contactShadow.position.y = 0.025; root.add(contactShadow);
+  const phone = new THREE.Mesh(kit.phone, kit.phoneMat);
   const bag = new THREE.Mesh(bagGeometry(), new THREE.MeshStandardMaterial({ color: DYES_F[Math.floor(rnd(9) * DYES_F.length)], roughness: 0.95, side: THREE.DoubleSide }));
   phone.visible = bag.visible = false;
 
   let bones: THREE.Object3D[] | null = null, clips: ClipSet | null = null, material: THREE.MeshStandardMaterial | null = null, skin: Skin | null = null, pose: Pose | null = null, player: Player | null = null, ladder: { c: Clip; v: number }[] = [], restHip = 1, leg = 0.8, ankle = 0.1, stand: THREE.Quaternion[] = [], detail: PersonDetail | null = null;
   const tmp = Array.from({ length: ALL }, () => new THREE.Quaternion()), body52 = Array.from({ length: ALL }, () => new THREE.Quaternion()), tmpHip = new THREE.Vector3();
   let disposed = false, ctx: HumanoidMotionContext | null = null, time = rnd(4) * 20, phase = rnd(5), seated = false, steer = 0, driver = true, speed = 0;
-  const w = { move: 0, aim: 0, crouch: 0, air: 0, special: 0, act: 0, over: 0, hipYaw: 0, lean: 0, look: 0, lookP: 0, melee: 0, turn: 0 };
+  let mode = '', fade = 1; const from = Array.from({ length: N }, () => new THREE.Quaternion()), fromHip = new THREE.Vector3(), reach: HumanoidRig['reach'] = [null, null];
+  const w = { cover: 0, low: 0, blind: 0, tilt: 0, move: 0, aim: 0, crouch: 0, air: 0, special: 0, act: 0, over: 0, hipYaw: 0, lean: 0, look: 0, lookP: 0, melee: 0, turn: 0 };
   let flinchP = 0, flinchY = 0, lastAct: Activity = 'none';
   const stoop = cast === 'haj' ? 0.10 : 0, elder = cast === 'haj' || cast === 'mbarek' || cast === 'khadija', own = look.isProtagonist || look.isPolice || look.isSwat ? (['walk_neutral_02', 1.33] as const) : elder ? (['walk_slow_01', female ? 0.89 : 0.82] as const) : (female ? WALKS_F : WALKS_M)[Math.floor(rnd(14) * (female ? WALKS_F : WALKS_M).length)];
 
@@ -357,7 +397,41 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     if (seated) seat(); else update(0.016, null);
   }).catch((e) => console.warn('character failed', cast, e));
 
-  const write = () => { if (!bones || !pose) return; for (let i = 0; i < N; i++) bones[i].quaternion.copy(pose.local[i]); bones[0].position.copy(pose.hip); };
+  /** Changing between walking, sitting and acting melts the last pose into the new one. */
+  const enter = (m: string) => { if (m === mode || !bones) return; if (mode) { for (let i = 0; i < N; i++) from[i].copy(bones[i].quaternion); fromHip.copy(bones[0].position); fade = 0; } mode = m; };
+  const write = (dt: number) => {
+    if (!bones || !pose) return;
+    if (fade < 1) { fade = Math.min(1, fade + dt / 0.2); const k = 1 - smooth(fade); for (let i = 0; i < N; i++) pose.local[i].slerp(from[i], k); pose.hip.lerp(fromHip, k); pose.fk(); }
+    for (let i = 0; i < N; i++) bones[i].quaternion.copy(pose.local[i]); bones[0].position.copy(pose.hip);
+  };
+  /** World to character space (before the figure's own scale). */
+  const inside = (x: number, y: number, z: number, out: THREE.Vector3) => { const k = 1 / (size * bodyScaleGroup.scale.x); if (root.parent && root.parent.type !== 'Scene') { root.worldToLocal(out.set(x, y, z)); return out.multiplyScalar(k); } out.set(x, y, z).sub(root.position); const a = -root.rotation.y, c = Math.cos(a), q = Math.sin(a), ox = out.x; out.x = (ox * c + out.z * q) * k; out.z = (out.z * c - ox * q) * k; out.y *= k; return out; };
+  const GRIPS: Record<Grip, HandPose | null> = { none: null, hold: HAND.hook, open: HAND.open, wheel: HAND.wheel, flat: HAND.flat, fist: HAND.fist };
+  /** Hands that have to stay on something: a door handle, a collar. */
+  const grasp = () => {
+    if (!pose) return;
+    for (const i of [0, 1] as const) { const g = reach[i]; if (!g || g.k < 0.01) continue; pose.reach(i ? B.RightArm : B.LeftArm, inside(g.x, g.y, g.z, V[9]), V[11].set(i ? -0.7 : 0.7, -1, -0.3), g.k); if (detail && g.k > 0.4) detail.want[i] = GRIPS[g.grip]; }
+  };
+  function puppet(b: Puppet, dt: number, scared: number) {
+    root.rotation.y = b.face; bodyScaleGroup.scale.setScalar(b.scale); gun.visible = phone.visible = bag.visible = false;
+    if (!pose || !clips) return;
+    enter('act'); const p = pose; time += dt;
+    for (let i = 0; i < N; i++) { const par = PARENT[i]; p.local[i].copy(stand[i]); if (par >= 0) p.local[i].premultiply(Q[0].copy(stand[par]).invert()); }
+    inside(...b.hip, p.hip); p.fk();
+    p.turn(B.Hips, AX, b.pitch); p.turn(B.Hips, AZ, -b.roll); p.turn(B.Spine, AX, b.bend * 0.5); p.turn(B.Spine1, AX, b.bend * 0.5); p.turn(B.Neck, AX, b.nod * 0.5); p.turn(B.Head, AX, b.nod * 0.5); p.turn(B.Neck, AY, b.look * 0.5); p.turn(B.Head, AY, b.look * 0.5);
+    const up = Math.max(0, b.knee), down = Math.max(0, -b.knee);
+    for (const i of [0, 1] as const) {
+      const sx = i ? -1 : 1, f = b.feet[i], a = b.hands[i];
+      p.reach(i ? B.RightUpLeg : B.LeftUpLeg, inside(f[0], f[1], f[2], V[9]), V[10].set(sx * (0.12 + up * 0.13), up - down, 1 - 0.6 * (up + down)));
+      p.setWorld(i ? B.RightFoot : B.LeftFoot, Q[7].setFromAxisAngle(AX, -0.35 * up + 1.25 * down).multiply(stand[i ? B.RightFoot : B.LeftFoot]));
+      const arm = i ? B.RightArm : B.LeftArm;
+      if (a) { p.reach(arm, inside(a[0], a[1], a[2], V[9]), V[10].set(sx * 0.7, b.grip[i] === 'open' && a[1] > b.hip[1] + 0.6 ? -0.4 : -1, -0.3)); if (b.grip[i] === 'flat' && down > 0.5) setHand(i, D1.set(-sx * 0.2, 0.1, 1), D2.set(0, -1, 0), 1); }
+      else if (!reach[i]) { const s = p.pos[arm]; p.reach(arm, V[9].set(s.x + sx * 0.1, s.y - 0.5, s.z + 0.08), V[10].set(sx * 0.4, 0, -1)); }
+      if (detail) detail.want[i] = GRIPS[b.grip[i]] ?? HAND.loose;
+    }
+    grasp(); if (detail) { detail.talking = 0; detail.laughing = 0; detail.scared = scared; }
+    write(dt); finish(dt);
+  }
   const finish = (dt: number) => { if (detail && pose) detail.update(dt, body52, pose.world[B.Head], pose.pos[B.Head]); };
   const approach = (k: keyof typeof w, target: number, rate: number, dt: number) => { w[k] += (target - w[k]) * (1 - Math.exp(-rate * dt)); };
 
@@ -373,7 +447,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
 
   function seat() {
     if (!pose || !clips) return;
-    const p = pose, k = 1 / size; time += 0.016;
+    enter('seat'); const p = pose, k = 1 / size; time += 0.016;
     for (let b = 0; b < N; b++) { const par = PARENT[b]; p.local[b].copy(stand[b]); if (par >= 0) p.local[b].premultiply(Q[0].copy(stand[par]).invert()); }
     p.hip.set(0, 0.13 * k, 0); p.fk();
     p.turn(B.Hips, AX, -0.24); p.turn(B.Spine1, AX, 0.10); p.turn(B.Neck, AX, 0.12); p.turn(B.Head, AY, driver ? -steer * 0.4 : Math.sin(time * 0.3 + seed) * 0.35);
@@ -388,7 +462,8 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
       } else { p.reach(B[s + 'Arm'], V[9].set(sx * 0.13, h.y + 0.10, h.z + 0.32), V[10].set(sx * 0.7, -1, -0.4)); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.15, -0.1, 1), D2.set(0, -1, 0), 1); }
     }
     if (detail) { detail.want[0] = detail.want[1] = driver ? HAND.wheel : HAND.flat; detail.talking = 0; detail.laughing = 0; }
-    write(); finish(0.016);
+    if (reach[0] || reach[1]) grasp();
+    write(0.016); finish(0.016);
   }
 
   function special(p: HumanoidPose) {
@@ -419,12 +494,13 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   function update(dt: number, hp: HumanoidPose | null) {
     if (!pose || !clips || !player) return;
     const c = ctx, v = c?.horizSpeed ?? 0, loc = c?.locomotion ?? 'idle', act = rigApi.activity; time += dt;
-    const trans = c?.vehicleTransition ?? null;
-    const sp = ['slide', 'vault', 'roll', 'swim', 'knockdown'].includes(loc) || (c?.knockdownProgress ?? 0) > 0.02 || !!(trans && trans.phase !== 'approach');
+    enter('walk');
+    const sp = ['slide', 'vault', 'roll', 'swim', 'knockdown'].includes(loc) || (c?.knockdownProgress ?? 0) > 0.02;
     const air = loc === 'jump' || loc === 'fall';
     approach('special', sp ? 1 : 0, 14, dt); approach('air', air ? 1 : 0, 12, dt); approach('crouch', c?.crouching ? 1 : 0, 10, dt);
+    const cov = c?.cover ?? null, blind = cov?.blind ?? null; approach('cover', cov ? 1 : 0, 10, dt); approach('low', cov?.low ? 1 : 0, 9, dt); approach('blind', blind ? 1 : 0, 18, dt); approach('tilt', c?.lean ?? 0, 10, dt);
     approach('aim', c?.aiming && weapon !== 'unarmed' ? 1 : 0, 16, dt);
-    const armedLong = weapon === 'carbine' || weapon === 'shotgun', guarded = Math.max(w.aim, armedLong && !sp ? 0.55 : 0);
+    const armedLong = weapon === 'carbine' || weapon === 'shotgun', guarded = Math.max(w.aim, armedLong && !sp ? 0.55 : 0) * (1 - 0.8 * w.cover * (1 - w.aim));
     speed += (v - speed) * (1 - Math.exp(-9 * dt)); approach('move', clamp(v / 0.55, 0, 1), 9, dt);
     // ---- what the body does when it is not going anywhere
     if (act !== lastAct) { if (act !== 'none') w.act *= 0.3; lastAct = act; }
@@ -455,10 +531,10 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     pose.fk();
     const calm = 1 - w.special;
     // ---- feet stay planted while the hips drop
-    if (w.crouch * calm > 0.02 || (hp && hp.pelvisY < 0.9 && !sp)) {
-      const drop = Math.max(w.crouch * 0.36, (c && !sp && hp ? clamp((0.96 - hp.pelvisY) * 0.6, 0, 0.3) : 0)) * calm * restHip;
+    if (Math.max(w.crouch, w.low) * calm > 0.02 || (hp && hp.pelvisY < 0.9 && !sp)) {
+      const drop = Math.max(w.crouch * 0.36, w.low * 0.5, (c && !sp && hp ? clamp((0.96 - hp.pelvisY) * 0.6, 0, 0.3) : 0)) * calm * restHip;
       const L = pose.pos[B.LeftFoot].clone(), R = pose.pos[B.RightFoot].clone(), qL = pose.world[B.LeftFoot].clone(), qR = pose.world[B.RightFoot].clone();
-      pose.hip.y -= drop; pose.hip.z -= drop * 0.25; pose.fk(); pose.turn(B.Spine, AX, drop * 1.1); pose.turn(B.Neck, AX, -drop * 0.8);
+      pose.hip.y -= drop; pose.hip.z -= drop * 0.25; pose.fk(); pose.turn(B.Spine, AX, drop * 1.1 * (1 - 0.85 * w.low)); pose.turn(B.Neck, AX, -drop * 0.8);
       pose.reach(B.LeftUpLeg, L, V[11].set(0.25, 0, 1)); pose.setWorld(B.LeftFoot, qL); pose.reach(B.RightUpLeg, R, V[11].set(-0.25, 0, 1)); pose.setWorld(B.RightFoot, qR);
     }
     // ---- strafing: legs follow the motion, chest keeps facing forward
@@ -466,6 +542,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     approach('hipYaw', sideways * calm, 9, dt); approach('lean', clamp((c?.turnRate ?? 0) * v * 0.012, -0.22, 0.22), 6, dt);
     pose.turn(B.Hips, AY, w.hipYaw * 0.8); pose.turn(B.Hips, AZ, -w.lean); pose.turn(B.Spine1, AY, -w.hipYaw * 0.8);
     pose.turn(B.Spine, AX, (stoop + clamp(c?.accelLean ?? 0, -1, 1) * 0.09) * calm);
+    if (Math.abs(w.tilt) > 0.01) { pose.turn(B.Hips, AZ, -w.tilt * 0.35); pose.turn(B.Spine, AZ, -w.tilt * 0.65); pose.turn(B.Neck, AZ, w.tilt * 0.6); }
     // ---- airborne
     if (w.air > 0.02) {
       const up = clamp((c?.verticalVelocity ?? 0) / 6, -1, 1);
@@ -496,11 +573,22 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
       setHand(1, D1.set(0.05, 0.25 - strikeR * 0.25, 1), D2.set(0.8, -0.6 * strikeR, 0), w.melee); setHand(0, D1.set(-0.05, 0.25 - strikeL * 0.25, 1), D2.set(-0.8, -0.6 * strikeL, 0), w.melee);
       if (hp.rightHipX < -0.9) { const h = pose.pos[B.RightUpLeg]; pose.reach(B.RightUpLeg, V[9].set(h.x, h.y - 0.05, h.z + 0.85), V[11].set(0, 1, 0.3), w.melee); }
     }
+    // ---- pressed against a wall with empty hands: palms on it
+    if (w.cover > 0.05 && weapon === 'unarmed' && calm > 0.5) for (const i of [0, 1] as const) { const sx = i ? -1 : 1, h = pose.pos[B.Hips], k = w.cover * (1 - 0.6 * w.move); pose.reach(i ? B.RightArm : B.LeftArm, V[9].set(h.x + sx * 0.36, h.y + 0.1 + 0.2 * w.low, h.z - 0.13), V[11].set(sx, 0.2, -0.4), k); setHand(i, D1.set(sx * 0.35, -1, 0), D2.set(0, 0, -1), k); }
     // ---- weapon
     const armed = weapon !== 'unarmed' && w.special < 0.6, long = weapon === 'carbine' || weapon === 'shotgun'; gun.visible = armed && !seated;
     if (armed) {
-      const k = w.aim, pitch = hp ? clamp(hp.headPitch * 1.2, -0.7, 0.7) : 0, rec = c?.recoil ?? 0, dir = V[8].set(0, Math.sin(-pitch) + rec * 0.05, Math.cos(pitch)).normalize().clone();
-      if (k > 0.02 || long) {
+      const k = w.aim, pitch = c?.aimPitch ?? (hp ? clamp(hp.headPitch * 1.2, -0.7, 0.7) : 0), rec = c?.recoil ?? 0, dir = V[8].set(0, Math.sin(-pitch) + rec * 0.05, Math.cos(pitch)).normalize().clone();
+      const ready2 = w.cover * (1 - k);
+      if (ready2 > 0.3) {
+        // ---- in cover: the gun stands upright in front of the chest, or is held out blindly
+        const ch = pose.pos[B.Spine2], sh = pose.pos[B.RightArm], turn = V[7].set((cov?.side ?? 1) * 0.28, 0.94, 0.2).normalize().clone(), bl = w.blind, hand = V[9].set(-0.07, ch.y + (long ? -0.12 : 0.06), ch.z + 0.25).clone();
+        if (bl > 0.01 && blind) { const o = V[10].set(blind.x, blind.y, blind.z); hand.lerp(blind.over ? V[9].set(sh.x + 0.06, sh.y + 0.46, sh.z - 0.02) : V[9].copy(sh).addScaledVector(o, 0.42).setY(sh.y + 0.08), bl); turn.lerp(o, bl).normalize(); }
+        const gx = V[7].set(1, 0, 0).addScaledVector(turn, -turn.x).normalize().clone();
+        pose.reach(B.RightArm, hand, V[11].set(-0.8, -1, 0), ready2); setHand(1, D1.copy(turn).addScaledVector(AZ, 0.25), D2.copy(gx), ready2);
+        const grip = hand.clone().addScaledVector(turn, long ? 0.3 : -0.02).addScaledVector(gx, 0.06); pose.reach(B.LeftArm, grip, V[11].set(0.8, -1, 0), ready2 * (1 - bl * (long ? 0.4 : 1))); setHand(0, D1.copy(turn).addScaledVector(gx, -0.7), D2.copy(gx).negate(), ready2 * (1 - bl));
+        const x = gx, m = new THREE.Matrix4().makeBasis(x, V[10].crossVectors(turn, x), turn); gun.quaternion.copy(pose.world[B.RightHand]).invert().multiply(Q[7].setFromRotationMatrix(m));
+      } else if (k > 0.02 || long) {
         const ready = long ? Math.max(k, 0) : k;
         if (long) { pose.turn(B.Spine1, AY, -0.42, 0.35 + 0.65 * k); pose.turn(B.Head, AY, 0.42, 0.35 + 0.65 * k); } else pose.turn(B.Spine1, AY, -0.10, k);
         const ch = pose.pos[B.Spine2], sh = pose.pos[B.RightArm], eye = pose.pos[B.Head].y;
@@ -526,22 +614,26 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
       if (a > 0.35) { if (act === 'phone' || act === 'call') R = HAND.phone; else if (act === 'handsup') L = R = HAND.open; else if (act === 'cower') L = R = HAND.flat; else if (act === 'carry') R = HAND.hook; else if (act === 'lean') L = R = HAND.loose; }
       if (w.special > 0.4 || air) L = R = HAND.open;
       if (w.melee > 0.2) L = R = HAND.fist;
-      if (armed) { R = HAND.pistol; if (long || w.aim > 0.3) L = HAND.support; }
+      if (armed) { R = HAND.pistol; if (long || w.aim > 0.3 || w.cover > 0.4) L = w.blind > 0.5 ? HAND.loose : HAND.support; }
       detail.want[0] = L; detail.want[1] = R; detail.talking = (act === 'talk' && mine && !joke) || act === 'call' ? a * (act === 'call' ? 0.8 : 1) : 0; detail.laughing = act === 'talk' && joke ? a : 0; detail.scared = act === 'cower' || act === 'handsup' || (v > 4 && !look.isProtagonist && !look.isPolice && !look.isSwat) ? 1 : 0;
     }
-    write(); finish(dt);
+    if (reach[0] || reach[1]) grasp();
+    write(dt); finish(dt);
   }
 
   const rigApi: HumanoidRig = {
     root, bodyScaleGroup, contactShadow, cast, activity: 'none', group: seed >> 1, turn: seed & 1, pace: own[1] * (0.94 + rnd(18) * 0.16),
     setMotionContext: (c) => { ctx = c; },
+    reach, act: (b, dt, scared = 0) => { seated = false; puppet(b, Math.min(dt, 0.1), scared); },
+    joint: (n, out) => { if (!pose) return out.copy(root.position).setY(root.position.y + 1.3); out.copy(pose.pos[B[n]]).multiplyScalar(size * bodyScaleGroup.scale.x).applyAxisAngle(AY, root.rotation.y); return out.add(root.position); },
+    muzzle: (out) => guns.flash.getWorldPosition(out),
     applyPose: (p, dt) => { seated = false; update(Math.min(dt, 0.1), p); },
     setSeatedPose: (s = 0, d = true) => { seated = true; steer = s; driver = d; contactShadow.visible = false; bodyScaleGroup.scale.setScalar(0.88); gun.visible = phone.visible = bag.visible = false; seat(); },
     setWeapon: (id) => { weapon = id; guns.pistol.visible = id === 'pistol'; guns.carbine.visible = id === 'carbine'; guns.shotgun.visible = id === 'shotgun'; guns.flash.position.set(0, id === 'pistol' ? 0.058 : 0.065, id === 'pistol' ? 0.2 : 0.68); },
     triggerMuzzleFlash: () => { flashT = 0.05; guns.flash.visible = true; guns.flash.rotation.z = Math.random() * 6; guns.flash.scale.setScalar(weapon === 'shotgun' ? 1.6 : 0.8 + Math.random() * 0.5); },
     triggerHitFlinch: (p = -0.34, y = (Math.random() - 0.5) * 0.45) => { flinchP = p; flinchY = y; },
     updateMuzzleFlash: (dt) => { if (flashT > 0 && (flashT -= dt) <= 0) guns.flash.visible = false; },
-    dispose: () => { disposed = true; if (material) { skin?.users.delete(material); material.dispose(); } contactShadow.geometry.dispose(); (contactShadow.material as THREE.Material).dispose(); root.removeFromParent(); },
+    dispose: () => { disposed = true; if (material) { skin?.users.delete(material); material.dispose(); } root.removeFromParent(); },
   };
   rigApi.setWeapon('unarmed'); gun.visible = false;
   return rigApi;

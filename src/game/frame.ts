@@ -1,0 +1,50 @@
+/** Keeps the cost of a frame tied to what is on screen instead of everything that exists. */
+import * as THREE from 'three';
+
+/**
+ * World matrices of everything that can be seen, and nothing else. Three.js walks the whole scene, hidden parts included:
+ * with forty cars, their drivers and a crowd that is 9000 objects a frame, most of them invisible.
+ */
+export function updateVisibleMatrices(o: THREE.Object3D, force = false) {
+  if (!o.visible) return;
+  if (o.matrixAutoUpdate) o.updateMatrix();
+  if (o.matrixWorldNeedsUpdate || force) {
+    if (o.parent) o.matrixWorld.multiplyMatrices(o.parent.matrixWorld, o.matrix); else o.matrixWorld.copy(o.matrix);
+    o.matrixWorldNeedsUpdate = false; force = true;
+    const s = o as THREE.SkinnedMesh; if (s.isSkinnedMesh && s.bindMode === 'attached') s.bindMatrixInverse.copy(s.matrixWorld).invert();
+  }
+  const c = o.children; for (let i = 0, n = c.length; i < n; i++) updateVisibleMatrices(c[i], force);
+}
+
+/** The matrix of a part that never moves inside its parent is worked out once. */
+export function freeze(o: THREE.Object3D) { o.traverse((c) => { c.updateMatrix(); c.matrixAutoUpdate = false; }); }
+
+const planes = new THREE.Frustum(), m = new THREE.Matrix4();
+export class View {
+  private f = planes;
+  aim(camera: THREE.Camera) { camera.updateMatrixWorld(); this.f.setFromProjectionMatrix(m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)); }
+  sees(x: number, y: number, z: number, r: number) { for (const p of this.f.planes) if (p.normal.x * x + p.normal.y * y + p.normal.z * z + p.constant < -r) return false; return true; }
+}
+
+/** Shortest time between two frames (ms): a 120 or 144 Hz screen gets 60 to 72, which halves the work and keeps a phone cool. 90 Hz stays 90. */
+export const FRAME_GAP = 10.5;
+
+/** What to do about the time frames take. `work`: share of it spent in our own code rather than drawing. */
+export interface Pace { ratio: number; floor: number; top: number; avg: number; work: number }
+/** New resolution for a frame time: straight to what should hit 60, not step by step; small moves up again. */
+export function nextRatio({ ratio, floor, top, avg, work }: Pace, calm: boolean): number {
+  if (avg > 20) {
+    const draw = Math.max(4, avg - work), room = Math.max(4, 15.5 - work);               // pixels only pay for the drawing part
+    const k = Math.sqrt(room / draw);
+    return Math.max(floor, Math.min(ratio * 0.95, ratio * Math.max(0.6, k)));
+  }
+  return calm ? Math.min(top, ratio * 1.08) : ratio;
+}
+
+// ---------------------------------------------------------------- what worked last time on this device
+const KEY = 'gta7-fit', WEEK = 7 * 864e5;
+export interface Fit { gpu: string; tier: string; ratio: number; at: number }
+export function loadFit(gpu: string): Fit | null {
+  try { const f = JSON.parse(localStorage.getItem(KEY) ?? 'null') as Fit | null; return f && f.gpu === gpu && Date.now() - f.at < WEEK ? f : null; } catch { return null; }
+}
+export function saveFit(f: Omit<Fit, 'at'>) { try { localStorage.setItem(KEY, JSON.stringify({ ...f, at: Date.now() })); } catch { /* private window */ } }

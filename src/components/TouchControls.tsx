@@ -1,7 +1,7 @@
 import { memo, PointerEvent as ReactPointerEvent, ReactNode, useCallback, useEffect, useRef } from 'react';
-import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RotateCcw, Target, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RefreshCw, RotateCcw, ShieldHalf, Target, Zap } from 'lucide-react';
 
-export type TouchAction = 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim';
+export type TouchAction = 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim' | 'cover' | 'reload';
 
 interface TouchControlsProps {
   mode: 'foot' | 'car' | 'heli';
@@ -10,6 +10,10 @@ interface TouchControlsProps {
   police: boolean;
   /** something to get into is close by */
   canEnter: boolean;
+  /** a wall or car to hide behind is close by, or the player is behind one already */
+  cover: 'none' | 'near' | 'in';
+  aiming: boolean;
+  lowAmmo: boolean;
   onMove: (x: number, y: number) => void;
   onLook: (dx: number, dy: number) => void;
   onAction: (action: TouchAction, active?: boolean) => void;
@@ -21,7 +25,7 @@ const HELD: TouchAction[] = ['attack', 'aim', 'jump_drift', 'sprint_nitro'];
 
 /** Left thumb: a stick that appears where it lands. Right thumb: turns the camera anywhere on the free screen, or presses buttons.
  *  Every finger is followed by its own pointer id, so moving, looking and shooting work together. */
-export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, canEnter, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) {
+export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, canEnter, cover, aiming, lowAmmo, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) {
   const ring = useRef<HTMLDivElement>(null), knob = useRef<HTMLDivElement>(null);
   const stick = useRef({ id: -1, x0: 0, y0: 0, x: 0, y: 0, sprint: false });
   const look = useRef({ id: -1, x: 0, y: 0 });
@@ -88,9 +92,11 @@ export const TouchControls = memo(function TouchControls({ mode, armed, crouchin
         <>
           <Pad name={armed ? 'Fire' : 'Hit'} size={1.5} right={0} bottom={0.3} tone="red" onHold={hold('attack')} onDrag={onLook} icon={<Target />} />
           <Pad name="Jump" size={1.1} right={1.75} bottom={0} onHold={hold('jump_drift')} icon={<ChevronsUp />} />
-          {armed && <Pad name="Aim" size={1.1} right={1.65} bottom={1.25} onHold={hold('aim')} onDrag={onLook} icon={<Crosshair />} />}
+          {armed && <Pad name="Aim" size={1.1} right={1.65} bottom={1.25} on={aiming} onHold={hold('aim')} onDrag={onLook} icon={<Crosshair />} />}
           <Pad name="Roll" size={0.95} right={3.0} bottom={0} onHold={tap(() => onAction('roll'))} icon={<RotateCcw />} />
           <Pad name="Sneak" size={0.95} right={2.9} bottom={1.1} on={crouching} onHold={tap(() => onAction('crouch'))} icon={<Footprints />} />
+          {cover !== 'none' && <Pad name={cover === 'in' ? 'Leave' : 'Cover'} size={1.1} right={1.5} bottom={2.5} tone="blue" on={cover === 'in'} onHold={tap(() => onAction('cover'))} icon={<ShieldHalf />} />}
+          {lowAmmo && <Pad name="Reload" size={0.9} right={2.85} bottom={2.2} onHold={tap(() => onAction('reload'))} icon={<RefreshCw />} />}
           {canEnter && <Pad name="Get in" size={1.2} right={0.1} bottom={2.0} tone="amber" onHold={tap(() => onAction('enter'))} icon={<DoorOpen />} />}
         </>
       )}

@@ -214,8 +214,16 @@ export interface HudSnapshot {
   policeDispatchText: string | null;
   bustedProgress: number;
   weapon: WeaponId;
+  /** rounds in the magazine, and in the pocket */
   ammo: number;
   maxAmmo: number;
+  reloading: boolean;
+  aiming: boolean;
+  aimHeld: boolean;
+  /** something close stands between the gun and the crosshair */
+  aimBlocked: boolean;
+  inCover: boolean;
+  canCover: boolean;
   crouching: boolean;
   locomotion: LocomotionState;
   inVehicle: boolean;
@@ -244,7 +252,7 @@ export interface HudSnapshot {
   mouseSensitivity: number;
   aimTargetZone: 'none' | 'body' | 'head';
   aimTargetHp: number | null;
-  hitFeedback: { zone: 'body' | 'head'; damage: number; seq: number } | null;
+  hitFeedback: { zone: 'body' | 'head'; damage: number; seq: number; down?: boolean } | null;
   graphics: GraphicsSettings;
   playerX: number;
   playerZ: number;

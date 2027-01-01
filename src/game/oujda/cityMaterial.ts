@@ -59,7 +59,12 @@ const HEAD = /* glsl */ `
   uniform sampler2DArray uSheetC, uSheetD, uScanC, uScanD; uniform float uNight; uniform vec3 uSun; uniform float uMetres[${SCANS}];
   varying vec2 vFuv; varying vec2 vLay; varying vec3 vFw; varying vec3 vFn;
   float fh(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+  #ifdef CITY_LITE
+  uniform sampler2D uNoise;
+  float fn(vec2 p){ return texture(uNoise, (p + 0.5) / 256.0).r; }     // the same noise, looked up instead of computed
+  #else
   float fn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(fh(i), fh(i+vec2(1,0)), f.x), mix(fh(i+vec2(0,1)), fh(i+vec2(1,1)), f.x), f.y); }
+  #endif
   float gSun = 1.0, gRoom = 0.0;
   float strip(float s, float hw, float w) { w = max(w, 1e-4); return clamp((hw - abs(s)) / w + 0.5, 0.0, 1.0) * min(1.0, 2.0 * hw / w); }
   /** Repairs, sealed cracks, oil and manhole covers, scattered over every street. Returns how polished the spot is. */
@@ -95,8 +100,8 @@ const COLOR = /* glsl */ `
   #endif
   vec2 sUv = vFuv;
   if (lay < 31.5) {
-    vec2 dx = dFdx(vFuv), dy = dFdy(vFuv);
     #ifdef CITY_RELIEF
+    vec2 dx = dFdx(vFuv), dy = dFdy(vFuv);
     float upper = lay < 8.5 ? 9.3 : lay == 18.0 ? 9.6 : 4.0;
     if (lay < 16.5 && camD < 85.0) {
       vec2 scale = vec2(9.6, upper); vec3 V = cameraPosition - vFw; vec3 vt = normalize(vec3(dot(V, wT), dot(V, wB), dot(V, wN))); float shallow = lay < 8.5 ? 0.6 : 0.30, flatten = smoothstep(0.14, 0.62, vt.z); vt.z = max(vt.z, 0.2);
@@ -112,9 +117,19 @@ const COLOR = /* glsl */ `
       }
     }
     #endif
+    #ifdef CITY_RELIEF
     vec4 c = textureGrad(uSheetC, vec3(sUv, lay), dx, dy), d = textureGrad(uSheetD, vec3(sUv, lay), dx, dy);
+    #else
+    vec4 c = texture(uSheetC, vec3(sUv, lay)), d = texture(uSheetD, vec3(sUv, lay));
+    #endif
+    #ifdef CITY_CUT
     bool cutout = lay == 17.0 || lay == 19.0 || lay == 21.0 || lay == 22.0;
+    #else
+    const bool cutout = false;                                   // a single 'discard' in the shader makes phones draw every hidden wall
+    #endif
+    #ifdef CITY_CUT
     if (cutout) { if (c.a < (lay == 22.0 ? 0.36 : camD > 30.0 ? 0.22 : 0.42)) discard; c.a = 0.0; }
+    #endif
     vec2 pu = vec2(dot(vFw, wT), dot(vFw, wB)); vec3 pl = texture(uScanC, vec3(pu / 2.0, 0.0)).rgb;
     #ifdef CITY_LITE
     vec3 pd = vec3(0.5, 0.5, 0.9), wide = vec3(0.75);
@@ -163,7 +178,11 @@ const COLOR = /* glsl */ `
     if (lay > 59.5 && lay < 60.5) { float s = mod(floor(vFuv.x + 0.001), 2.0), chip = smoothstep(0.30, 0.42, fn(vFw.xz * 5.0) * 0.6 + fn(vFw.xz * 17.0) * 0.4); c *= mix(vec3(0.62, 0.60, 0.56), s > 0.5 ? vec3(0.62, 0.035, 0.03) : vec3(0.86, 0.85, 0.81), chip); }
     base = c * vColor.rgb * (0.84 + 0.30 * macro);
     float wear = 0.0; vec2 tn2 = vec2(0.0);
-    if (k == 6.0) { float seam = fn(vFw.xz * 0.06); base *= 0.86 + 0.26 * smoothstep(0.35, 0.65, seam); wear = roadWear(vFw.xz, fwidth(vFw.xz), base, tn2); }
+    if (k == 6.0) { float seam = fn(vFw.xz * 0.06); base *= 0.86 + 0.26 * smoothstep(0.35, 0.65, seam);
+      #ifdef CITY_LITE
+      if (camD < 60.0)
+      #endif
+      wear = roadWear(vFw.xz, fwidth(vFw.xz), base, tn2); }
     if (k == 9.0) base *= mix(vec3(0.82, 0.90, 0.72), vec3(1.14, 1.08, 0.94), fn(p * 0.55) * 0.6 + fn(p * 3.1) * 0.4);
     if (k == 7.0 || k == 8.0) base *= 0.82 + 0.34 * fn(p * 0.35);
     if (abs(wN.y) < 0.5) { float foot = smoothstep(0.9, 0.0, vFw.y + 0.4 * fn(vec2(p.x * 1.9, 1.0))); base *= mix(vec3(1.0), vec3(0.68, 0.62, 0.55), foot * 0.6 * step(lay, 59.0)); }
@@ -200,13 +219,23 @@ export function setCityDetail(m: THREE.Material, relief: boolean, lite: boolean)
   m.defines = d; m.needsUpdate = true;
 }
 
-export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: boolean, lite = false): THREE.Material {
+let noise: THREE.DataTexture | null = null;
+function noiseTexture() {
+  if (noise) return noise;
+  const d = new Uint8Array(256 * 256); let v = 12345; for (let i = 0; i < d.length; i++) { v = (v * 1103515245 + 12345) & 0x7fffffff; d[i] = (v >> 12) & 255; }
+  noise = new THREE.DataTexture(d, 256, 256, THREE.RedFormat); noise.wrapS = noise.wrapT = THREE.RepeatWrapping; noise.magFilter = THREE.LinearFilter; noise.minFilter = THREE.LinearMipmapLinearFilter; noise.generateMipmaps = true; noise.needsUpdate = true;
+  return noise;
+}
+
+/** `cut`: for railings, seats, vines and nets, whose holes are cut out by the texture. */
+export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: boolean, lite = false, cut = false): THREE.Material {
   // weak cards skip physically based light and the reflection map: two thirds of the cost of a wall
   const m = lite ? new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, name: 'oujda_city' }) : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, side: THREE.DoubleSide, name: 'oujda_city' });
   m.shadowSide = THREE.BackSide;
+  if (cut) m.defines = { ...m.defines, CITY_CUT: '' };
   setCityDetail(m, relief, lite);
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { uSheetC: { value: tex.sheetColor }, uSheetD: { value: tex.sheetData }, uScanC: { value: tex.scanColor }, uScanD: { value: tex.scanData }, uNight: u.night, uSun: u.sun, uMetres: { value: METRES } });
+    Object.assign(s.uniforms, { uSheetC: { value: tex.sheetColor }, uSheetD: { value: tex.sheetData }, uScanC: { value: tex.scanColor }, uScanD: { value: tex.scanData }, uNoise: { value: noiseTexture() }, uNight: u.night, uSun: u.sun, uMetres: { value: METRES } });
     s.vertexShader = s.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec2 uv1; varying vec2 vFuv; varying vec3 vFw; varying vec3 vFn; varying vec2 vLay;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFuv = uv * 64.0; vLay = uv1; vFw = (modelMatrix * vec4(position, 1.0)).xyz; vFn = mat3(modelMatrix) * normal;');
@@ -225,10 +254,10 @@ export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: b
           vec3 warm = mix(vec3(1.0, 0.62, 0.27), vec3(1.0, 0.84, 0.62), step(0.72, fract(rnd * 17.3)));
           totalEmissiveRadiance += base * (1.0 + 2.2 * gRoom) * warm * lit * uNight * (gGlass > 0.75 ? (street ? 2.3 : 2.9) : 0.95);
         }
-        totalEmissiveRadiance += base * vec3(1.0, 0.72, 0.42) * uNight * (0.015 + 0.09 * smoothstep(11.0, 0.0, vFw.y)) * (0.55 + 0.9 * smoothstep(0.35, 0.7, fn(vFw.xz * 0.055)));   // street lighting, without a single lamp to compute
+        if (uNight > 0.01) totalEmissiveRadiance += base * vec3(1.0, 0.72, 0.42) * uNight * (0.015 + 0.09 * smoothstep(11.0, 0.0, vFw.y)) * (0.55 + 0.9 * smoothstep(0.35, 0.7, fn(vFw.xz * 0.055)));   // street lighting, without a single lamp to compute
         ${lite ? LITE_GLASS : ''}`);
   };
-  m.customProgramCacheKey = () => 'oujda_city_v5';
+  m.customProgramCacheKey = () => 'oujda_city_v6';
   return m;
 }
 

@@ -17,13 +17,15 @@ export class OujdaCity {
   /** direction towards the sun, for the relief shadows */
   readonly sun = { value: new THREE.Vector3(0.4, 0.8, 0.4) };
   private lawn: LawnField | null = null;
-  private material: THREE.Material | null = null;
+  private materials: THREE.Material[] = [];
+  /** draws only depth, first: walls behind other walls are then skipped */
+  private first = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, name: 'oujda_depth_first' });
   readyDetail = false;
   /** [x, y, z, yaw] of every bench, for people who want to sit */
   benches: number[][] = [];
-  private tiles: { mesh: THREE.Object3D; x: number; z: number; detail: boolean }[] = [];
+  private tiles: { mesh: THREE.Object3D; x: number; z: number; detail: boolean; first: boolean }[] = [];
   private kinds: Kind[] = [];
-  private lastX = 1e9; private lastZ = 1e9;
+  private lastX = 1e9; private lastZ = 1e9; private signalsAt = -9;
   private heads: { x: number; y: number; z: number; yaw: number; node: number; dx: number; dz: number }[] = [];
   private bulbs: THREE.InstancedMesh | null = null;
   private lampGlow: THREE.MeshBasicMaterial;
@@ -31,7 +33,7 @@ export class OujdaCity {
   private leafMat: THREE.MeshStandardMaterial | null = null;
 
   constructor(readonly world: OujdaWorld, private q: Quality) {
-    this.group.name = 'oujda';
+    this.group.name = 'oujda'; this.group.matrixAutoUpdate = false;
     const c = document.createElement('canvas'); c.width = c.height = 128;
     const g = c.getContext('2d')!, gr = g.createRadialGradient(64, 64, 2, 64, 64, 64);
     gr.addColorStop(0, 'rgba(255,190,110,.75)'); gr.addColorStop(0.4, 'rgba(255,170,90,.28)'); gr.addColorStop(1, 'rgba(255,150,70,0)');
@@ -46,27 +48,48 @@ export class OujdaCity {
     const glb = (n: string) => fetchBin(base + n).then((b) => loader.parseAsync(b, ''));
     const detail = lowEnd ? null : fetchBin(base + 'detail.bin');
     const [core, props, tex] = await Promise.all([step(glb('city.bin')), step(glb('props.bin')), step(loadCityTextures(base, aniso, q.layers))]);
-    const mat = createCityMaterial(tex, { night: city.night, sun: city.sun }, q.relief, q.lite), depth = lowEnd ? undefined : createCityDepthMaterial(tex);
-    city.material = mat; city.addTiles(core.scene, mat, false);
+    const light = { night: city.night, sun: city.sun }, mat = createCityMaterial(tex, light, q.relief, q.lite), cut = createCityMaterial(tex, light, q.relief, q.lite, true), depth = lowEnd ? undefined : createCityDepthMaterial(tex);
+    city.materials = [mat, cut]; city.addTiles(core.scene, mat, false);
     city.buildProps(props.scene);
     if (q.lawn) { city.lawn = new LawnField(world, city.sun); city.group.add(city.lawn.mesh); }
     onProgress?.(1);
-    detail?.then((b) => loader.parseAsync(b, '')).then((d) => { city.addTiles(d.scene, mat, true, depth); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
+    detail?.then((b) => loader.parseAsync(b, '')).then((d) => { city.addTiles(d.scene, mat, true, cut, depth); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
     return city;
   }
 
-  private addTiles(src: THREE.Object3D, mat: THREE.Material, detail: boolean, depth?: THREE.Material) {
+  private addTiles(src: THREE.Object3D, mat: THREE.Material, detail: boolean, cut?: THREE.Material, depth?: THREE.Material) {
     const list: THREE.Mesh[] = [];
     src.traverse((o) => { if ((o as THREE.Mesh).isMesh) list.push(o as THREE.Mesh); });
     src.updateMatrixWorld(true);
+    const add = (m: THREE.Mesh, i: number, j: number, fine: boolean) => {
+      m.matrixAutoUpdate = false; m.raycast = () => {}; this.group.add(m); m.updateMatrixWorld(true);
+      if (i !== 99) { this.tiles.push({ mesh: m, x: (i + 0.5) * TILE, z: (j + 0.5) * TILE, detail: fine, first: m.material === this.first }); m.visible = false; }
+    };
     for (const m of list) {
       const [, i, j] = (m.name || m.parent?.name || '').split('_').map(Number);
-      m.applyMatrix4(m.parent?.matrixWorld ?? new THREE.Matrix4());
-      m.material = mat; m.castShadow = i !== 99; if (depth) m.customDepthMaterial = depth; m.receiveShadow = true;
-      m.matrixAutoUpdate = false; m.updateMatrix(); m.raycast = () => {};
-      this.group.add(m); m.updateMatrixWorld(true);
-      if (i !== 99) { this.tiles.push({ mesh: m, x: (i + 0.5) * TILE, z: (j + 0.5) * TILE, detail }); m.visible = false; }
+      m.applyMatrix4(m.parent?.matrixWorld ?? new THREE.Matrix4()); m.updateMatrix();
+      m.material = mat; m.castShadow = i !== 99; m.receiveShadow = true;
+      if (cut && m.geometry.index) {                             // the few parts with holes get a mesh of their own
+        const ix = m.geometry.index, lay = m.geometry.getAttribute('uv1'), solid: number[] = [], holes: number[] = [];
+        for (let k = 0; k < ix.count; k += 3) { const a = ix.getX(k), l = Math.floor(lay.getX(a) * 64); (l === 17 || l === 19 || l === 21 || l === 22 ? holes : solid).push(a, ix.getX(k + 1), ix.getX(k + 2)); }
+        if (holes.length) {
+          const g = new THREE.BufferGeometry(); for (const n in m.geometry.attributes) g.setAttribute(n, m.geometry.attributes[n]); g.setIndex(holes); g.boundingSphere = m.geometry.boundingSphere; g.boundingBox = m.geometry.boundingBox;
+          const h = new THREE.Mesh(g, cut); h.name = `${m.name}_cut`; h.applyMatrix4(m.matrix); h.castShadow = true; h.receiveShadow = true; if (depth) h.customDepthMaterial = depth; add(h, i, j, true);
+          m.geometry.setIndex(solid);
+        }
+      }
+      add(m, i, j, detail);
+      // phones sort out hidden walls by themselves
+      if (!detail && i !== 99 && !matchMedia('(pointer: coarse)').matches) { const f = new THREE.Mesh(m.geometry, this.first); f.applyMatrix4(m.matrix); f.renderOrder = -50; add(f, i, j, false); }
     }
+  }
+
+  private twins = new Map<THREE.Material, THREE.Material>();
+  /** A material that is used with and without instance colours changes shader at every switch, several times a frame; the tinted copy avoids that. */
+  private tinted(m: THREE.Material) {
+    if (m === this.leafMat || /^parked/.test(m.name)) return m;
+    let t = this.twins.get(m); if (!t) { t = m.clone(); t.onBeforeCompile = m.onBeforeCompile; t.customProgramCacheKey = m.customProgramCacheKey; this.twins.set(m, t); }
+    return t;
   }
 
   /** Registers an instanced kind; every item is [x, y, z, yaw, scale, r, g, b]. */
@@ -74,10 +97,10 @@ export class OujdaCity {
     const map = new Map<number, Float32Array[]>();
     for (const it of items) { const k = (Math.floor(it[0] / 64) + 512) * 1024 + Math.floor(it[2] / 64) + 512, l = map.get(k), v = it instanceof Float32Array ? it : new Float32Array(it); if (l) l.push(v); else map.set(k, [v]); }
     const parts = meshes.map(({ geometry, material, shadow, tint }) => {
-      const im = new THREE.InstancedMesh(geometry, material, max);
+      const im = new THREE.InstancedMesh(geometry, colour && tint !== false ? this.tinted(material) : material, max);
       im.count = 0; im.frustumCulled = false; im.castShadow = shadow !== false && this.q.shadow > 0; im.receiveShadow = true; im.raycast = () => {};
       if (colour && tint !== false) im.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3).fill(1), 3);
-      this.group.add(im);
+      im.matrixAutoUpdate = false; this.group.add(im);
       return im;
     });
     this.lastX = 1e9;
@@ -161,7 +184,7 @@ export class OujdaCity {
   /** A weaker class while playing: draws less far; textures stay as they were loaded. */
   setQuality(q: Quality) {
     this.q = q; this.lastX = 1e9; if (this.lawn) this.lawn.mesh.visible = q.lawn;
-    if (this.material) setCityDetail(this.material, q.relief, q.lite);
+    for (const m of this.materials) setCityDetail(m, q.relief, q.lite);
   }
 
   setNight(k: number) { this.night.value = k; this.lampGlow.opacity = k * 0.8; this.lightMat.emissiveIntensity = 0.05 + k * 3; }
@@ -170,8 +193,8 @@ export class OujdaCity {
     const near = z > -200;
     this.group.visible = near;
     if (!near) return;
-    if (this.bulbs) {
-      const m = new THREE.Matrix4(), c = new THREE.Color();
+    if (this.bulbs && Math.abs(time - this.signalsAt) > 0.2) {
+      this.signalsAt = time; const m = new THREE.Matrix4(), c = new THREE.Color();
       this.heads.forEach((h, i) => {
         const s = this.world.graph.signal(h.node, h.dx, h.dz, time), k = s === 'red' ? 2 : s === 'amber' ? 1 : 0;
         m.makeTranslation(h.x + Math.sin(h.yaw) * 0.26, h.y + 2.55 + k * 0.3, h.z + Math.cos(h.yaw) * 0.26);
@@ -182,7 +205,7 @@ export class OujdaCity {
     this.lawn?.update(x, z, time);
     if (Math.hypot(x - this.lastX, z - this.lastZ) < 18) return;
     this.lastX = x; this.lastZ = z;
-    for (const t of this.tiles) { const d = Math.max(Math.abs(t.x - x), Math.abs(t.z - z)) - TILE / 2; t.mesh.visible = d < (t.detail ? this.q.detail : this.q.blocks); }
+    for (const t of this.tiles) { const d = Math.max(Math.abs(t.x - x), Math.abs(t.z - z)) - TILE / 2; t.mesh.visible = d < (t.detail ? this.q.detail : t.first ? Math.min(420, this.q.blocks) : this.q.blocks); }
     for (const k of this.kinds) this.fill(k, x, z);
   }
   /** Rebuilds one instanced kind after an item changed (scale 0 = hidden). */

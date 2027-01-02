@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader, GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
@@ -50,6 +51,9 @@ export interface CharacterBoneMap {
   rightHand: THREE.Bone | null;
 }
 
+let textureCard: THREE.WebGLRenderer | null = null;
+/** Lets models bring compressed (KTX2) textures; call before the first model is loaded. */
+export const allowCompressedTextures = (renderer: THREE.WebGLRenderer) => { textureCard = renderer; };
 let sharedLoader: GLTFLoader | null = null;
 const gltfCache = new Map<string, Promise<GLTF | null>>();
 
@@ -60,6 +64,7 @@ function getGltfLoader(): GLTFLoader {
   draco.setDecoderPath('/draco/');
   loader.setDRACOLoader(draco);
   loader.setMeshoptDecoder(MeshoptDecoder);
+  if (textureCard) loader.setKTX2Loader(new KTX2Loader().setTranscoderPath('/basis/').detectSupport(textureCard));
   sharedLoader = loader;
   return loader;
 }

@@ -36,6 +36,11 @@ export class View {
 /** Shortest time between two frames (ms): a 120 or 144 Hz screen gets 60 to 72, which halves the work and keeps a phone cool. 90 Hz stays 90. */
 export const FRAME_GAP = 10.5;
 
+/** The usual frame time: a few long frames (a shop being built, a new shader, the browser tidying up) say nothing about how many pixels the card can draw. */
+export function steady(times: number[]): number {
+  if (!times.length) return 0; const t = [...times].sort((a, b) => a - b), n = Math.max(1, Math.ceil(t.length * 0.8)); let sum = 0; for (let i = 0; i < n; i++) sum += t[i]; return sum / n;
+}
+
 /** What to do about the time frames take. `work`: share of it spent in our own code rather than drawing. */
 export interface Pace { ratio: number; floor: number; top: number; avg: number; work: number }
 /** New resolution for a frame time: straight to what should hit 60, not step by step; small moves up again. */
@@ -45,7 +50,7 @@ export function nextRatio({ ratio, floor, top, avg, work }: Pace, calm: boolean)
     const k = Math.sqrt(room / draw);
     return Math.max(floor, Math.min(ratio * 0.95, ratio * Math.max(0.6, k)));
   }
-  return calm ? Math.min(top, ratio * 1.08) : ratio;
+  return calm ? Math.min(top, ratio * 1.15) : ratio;
 }
 
 // ---------------------------------------------------------------- what worked last time on this device

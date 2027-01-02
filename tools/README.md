@@ -21,6 +21,9 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 | People: 89 motion capture clips with fingers | `characters/build_clips.py` (see its header; the armed stance is taken over from the existing `clips.bin`) | `public/models/people/clips.bin` |
 | People: blows, kicks, rolls and getting up from the CMU motion capture database | `characters/build_actions.py` (uses `bvh.py`), then `characters/build_clips.py ... pack` | the `act_*` clips of `public/models/people/clips.bin` |
 | Light copy of a detailed car | `vehicles/lite.mjs in.glb out.glb 0.07` | `public/models/vehicles/ferrari_lite.glb` |
+| Concept GT (body, cabin, door, wheels) from the Khronos Car Concept model | `vehicles/build_concept.py <CarConcept.gltf> <out.glb> [.35]`, then `pack.mjs`; `.35` makes the light copy | `public/models/vehicles/lamborghini.glb`, `lamborghini_lite.glb` |
+| Your own car models | drop `<name>.glb` in, see `public/assets/vehicles/README.md` | `public/assets/vehicles/` |
+| Oujda: washing lines on the balconies | `oujda/laundry.mjs` | `public/world/oujda/laundry.json` |
 | Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
 
 `n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places. A second extract in `<work>/ext/` is merged by id (the quarter around the Stade d'Honneur).
@@ -29,6 +32,6 @@ Shop signs and building facades are invented; street layout, street names, build
 
 URL switches: `?autostart=1`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
-Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts src/game/eyes.test.ts src/game/carDynamics.test.ts src/game/ragdoll.test.ts src/game/brawl.test.ts`
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/vehicleDecals.test.ts src/game/action.test.ts src/game/eyes.test.ts src/game/carDynamics.test.ts src/game/ragdoll.test.ts src/game/brawl.test.ts`
 
 Where the game logic for movement lives: `src/game/carDynamics.ts` (tyres, gearbox, suspension), `src/game/ragdoll.ts` (falling bodies), `src/game/brawl.ts` (fist fights), `src/game/officer.ts` (police on foot), `src/game/peopleRig.ts` (turns all of that into a pose).

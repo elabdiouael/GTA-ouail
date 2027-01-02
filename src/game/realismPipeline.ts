@@ -1,6 +1,4 @@
 import * as THREE from 'three';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import type { Quality } from './quality';
 import { GraphicsSettings } from './types';
 
@@ -16,6 +14,7 @@ export function applyShadowQuality(sunLight: THREE.DirectionalLight, q: Quality)
   sunLight.castShadow = q.shadow > 0;
   if (!q.shadow) return;
   sunLight.shadow.mapSize.set(q.shadow, q.shadow);
+  sunLight.shadow.radius = q.soft;
   sunLight.shadow.bias = -0.00035;
   sunLight.shadow.normalBias = 0.032 * Math.max(1, (q.shadowArea / 95) * (2048 / q.shadow));
   const cam = sunLight.shadow.camera;
@@ -24,29 +23,8 @@ export function applyShadowQuality(sunLight: THREE.DirectionalLight, q: Quality)
   sunLight.shadow.map?.dispose(); sunLight.shadow.map = null;
 }
 
-export function syncRealismGraphicsState(
-  renderer: THREE.WebGLRenderer,
-  graphics: GraphicsSettings,
-  bloomPass: UnrealBloomPass | null,
-  bokehPass: BokehPass | null
-) {
-  renderer.toneMappingExposure = graphics.exposure;
-
-  if (bloomPass) {
-    bloomPass.enabled = graphics.bloom;
-    // Cinema bloom: only bright emissive LEDs, neons & sun highlights glow
-    bloomPass.strength = 0.22;
-    bloomPass.radius = 0.45;
-    bloomPass.threshold = 1.9;
-  }
-
-  if (bokehPass) {
-    bokehPass.enabled = graphics.dof;
-    const uniforms = bokehPass.uniforms as Record<string, { value: number }>;
-    if (uniforms['aperture']) uniforms['aperture'].value = 0.000032;
-    if (uniforms['maxblur']) uniforms['maxblur'].value = 0.0022;
-  }
-}
+/** How thick the haze is: what the class no longer draws has to be lost in it, otherwise whole blocks pop up at the edge. */
+export const hazeFor = (q: Quality, wanted: number) => Math.max(wanted, 1.13 / q.blocks);
 
 /** Shadow set-up, haze, and a tamer look for cars and people: no mirror-like plastic, no glowing blobs. */
 export function applySceneRealismPass(scene: THREE.Scene, sunLight: THREE.DirectionalLight, quality: Quality) {
@@ -60,5 +38,5 @@ export function applySceneRealismPass(scene: THREE.Scene, sunLight: THREE.Direct
       if (mat.envMapIntensity > 1.35) mat.envMapIntensity = 1.15;
     }
   });
-  if (scene.fog instanceof THREE.FogExp2) scene.fog.density = Math.min(scene.fog.density, 0.00145);
+  if (scene.fog instanceof THREE.FogExp2) scene.fog.density = hazeFor(quality, scene.fog.density);
 }

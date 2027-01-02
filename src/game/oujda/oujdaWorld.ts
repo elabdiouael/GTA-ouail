@@ -64,6 +64,8 @@ function standHeight(s: NonNullable<OujdaCityFile['stands']>[number], x: number,
   return s.base + Math.min(s.rows - 1, Math.floor(d / s.tread)) * s.rise;
 }
 
+const CENTRE = { x: 190, z: 2080 };
+
 export class OujdaWorld {
   readonly graph = new RoadGraph();
   readonly solids = new PolygonColliders();
@@ -83,6 +85,8 @@ export class OujdaWorld {
     const head = new Int32Array(surface.slice(0, 16));
     [this.rx, this.rz, this.rw, this.rh] = head;
     this.raster = new Uint8Array(surface, 16);
+    // bitter orange trees line the centre: every other ficus within sight of the square is one (type 0 and 6 in TREES)
+    file.trees.forEach((t, i) => { if (t[2] === 0 && i % 2 && Math.hypot(t[0] - CENTRE.x, t[1] - CENTRE.z) < 420) { t[2] = 6; t[3] *= 1.15; } });
     this.posts = new Posts(file); file.buildings.forEach((b) => this.solids.add(b));
     file.solids.forEach((b) => this.solids.add(b));
     file.nodes.forEach(([x, z]) => this.graph.addNode(x, z));

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import { View, freeze, nextRatio, updateVisibleMatrices } from './frame';
+import { View, freeze, nextRatio, steady, updateVisibleMatrices } from './frame';
 
 const at = (o: THREE.Object3D) => new THREE.Vector3().setFromMatrixPosition(o.matrixWorld).toArray().map((v) => +v.toFixed(3));
 
@@ -27,4 +27,8 @@ test('resolution goes straight to what fits, and only when pixels are the proble
   const mild = nextRatio({ ...p, avg: 22, work: 2 }, false); assert.ok(mild > 0.75 && mild < 0.96);
   assert.ok(nextRatio({ ...p, avg: 200, work: 2, ratio: 0.55 }, false) >= 0.5);
   assert.equal(nextRatio({ ...p, avg: 16.6, work: 4, ratio: 0.8 }, false), 0.8); assert.ok(nextRatio({ ...p, avg: 16.6, work: 4, ratio: 0.8 }, true) > 0.8);
+});
+
+test('a few long frames do not count as a slow card', () => {
+  const t = Array.from({ length: 40 }, (_, i) => (i % 10 === 3 ? 90 : 16.7)); assert.ok(Math.abs(steady(t) - 16.7) < 0.01); assert.ok(steady(t.map((v) => v * 2)) > 33); assert.equal(steady([]), 0);
 });

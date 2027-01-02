@@ -70,7 +70,7 @@ const HEAD = /* glsl */ `
   #else
   float fn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(fh(i), fh(i+vec2(1,0)), f.x), mix(fh(i+vec2(0,1)), fh(i+vec2(1,1)), f.x), f.y); }
   #endif
-  float gSun = 1.0, gRoom = 0.0;
+  float gSun = 1.0, gRoom = 0.0, gOpen = 1.0, gCut = 1.0;                    // gOpen: how much of the sky a point sees
   float strip(float s, float hw, float w) { w = max(w, 1e-4); return clamp((hw - abs(s)) / w + 0.5, 0.0, 1.0) * min(1.0, 2.0 * hw / w); }
   /** Repairs, sealed cracks, oil and manhole covers, scattered over every street. Returns how polished the spot is. */
   float roadWear(vec2 p, vec2 fw, inout vec3 c, inout vec2 bend) {
@@ -145,7 +145,14 @@ const COLOR = /* glsl */ `
     const bool cutout = false;                                   // a single 'discard' in the shader makes phones draw every hidden wall
     #endif
     #ifdef CITY_CUT
-    if (cutout) { if (c.a < (lay == 22.0 ? 0.36 : camD > 30.0 ? 0.22 : 0.42)) discard; c.a = 0.0; }
+    if (cutout) {                                                // thin bars fade in the small copies of the picture: ask for less the farther they are
+      float need = lay == 22.0 ? 0.36 : mix(0.42, 0.13, smoothstep(5.0, 38.0, camD));
+      #ifdef ALPHA_TO_COVERAGE
+      gCut = smoothstep(need * 0.35, need * 1.5, c.a); if (gCut < 0.02) discard;
+      #else
+      if (c.a < need) discard;
+      #endif
+      c.a = 0.0; }
     #endif
     vec2 pu = vec2(dot(vFw, wT), dot(vFw, wB)); vec3 pl = texture(uScanC, vec3(pu / 2.0, 0.0)).rgb;
     #ifdef CITY_LITE
@@ -163,6 +170,9 @@ const COLOR = /* glsl */ `
     #endif
     tn.xy = d.rg * 2.0 - 1.0 + (pd.rg * 2.0 - 1.0) * c.a; tn.z = sqrt(max(0.05, 1.0 - dot(tn.xy, tn.xy)));
     if (cutout && lay != 19.0) tn = vec3(0.0, 0.0, 1.0);
+    #ifndef CITY_LITE
+    gOpen = mix(1.0, 0.45, smoothstep(0.02, 0.42, -(d.b * DS - D0))) * mix(0.8, 1.0, smoothstep(0.45, 0.95, tn.z));
+    #endif
     gGlass = d.a; gRough = mix(lay == 21.0 ? 0.95 : 0.62, pd.b, c.a);
     if (gGlass > 0.75 && lay < 8.5) {
       vec2 win = floor(vFuv * 3.0), id = win + floor(vLay.y * 31.0 + 0.5) * 7.0; float pick = fh(id * 0.173), lum = dot(c.rgb, vec3(0.33));
@@ -220,6 +230,9 @@ const COLOR = /* glsl */ `
       base = mix(base, vec3(0.80, 0.81, 0.78) * (0.75 + 0.25 * macro), m * 0.92);
     }
     tn.xy = d.rg * 2.0 - 1.0; tn.z = sqrt(max(0.05, 1.0 - dot(tn.xy, tn.xy))); gRough = d.b;
+    #ifndef CITY_LITE
+    gOpen = mix(0.55, 1.0, smoothstep(0.5, 0.96, tn.z));          // joints between stones, pores of the asphalt
+    #endif
     if (k == 6.0) { gRough = mix(0.80, 0.97, d.b) * (1.0 - wear); tn.xy += tn2; } if (k == 9.0) gRough = 0.95; if (k == 14.0) gRough = 0.28;
   }
   diffuseColor.rgb = base;`;
@@ -269,7 +282,11 @@ export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: b
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = gGlass > 0.75 ? (lay == 5.0 ? 0.72 : lay < 8.5 ? 0.38 : 0.12) : 0.0;')
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(wT * tn.x + wB * tn.y + wN * tn.z, 0.0)).xyz);')
       .replace('#include <lights_fragment_begin>', LIGHTS)
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= gOpen; reflectedLight.indirectSpecular *= gOpen;')
       .replace('#include <emissivemap_fragment>', /* glsl */ `
+        #if defined(CITY_CUT) && defined(ALPHA_TO_COVERAGE)
+        diffuseColor.a = gCut;
+        #endif
         if (gBulb > 0.5) totalEmissiveRadiance += vColor.rgb * (0.35 + uNight * 5.5);
         else if (uNight > 0.01 && gGlass > 0.25) {
           bool street = lay > 8.5 && lay < 16.5; vec2 cell = street ? vec2(floor(vFuv.x * 3.0), 7.0) : floor(vFuv * 3.0);
@@ -280,7 +297,7 @@ export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: b
         if (uNight > 0.01) totalEmissiveRadiance += base * vec3(1.0, 0.72, 0.42) * uNight * (0.015 + 0.09 * smoothstep(11.0, 0.0, vFw.y)) * (0.55 + 0.9 * smoothstep(0.35, 0.7, fn(vFw.xz * 0.055)));   // street lighting, without a single lamp to compute
         ${lite ? LITE_GLASS : ''}`);
   };
-  m.customProgramCacheKey = () => `oujda_city_v9_${part}`;
+  m.customProgramCacheKey = () => `oujda_city_v11_${part}`;
   return m;
 }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { QUALITY, tierOf } from './quality';
+import { hazeFor } from './realismPipeline';
 
 test('graphics cards land in the right class', () => {
   const a = (n: string) => `ANGLE (${n} Direct3D11 vs_5_0 ps_5_0, D3D11)`;
@@ -14,4 +15,8 @@ test('graphics cards land in the right class', () => {
 test('every step down costs less', () => {
   const t = [QUALITY.mini, QUALITY.low, QUALITY.medium, QUALITY.high];
   for (let i = 1; i < t.length; i++) for (const k of ['pixels', 'shadow', 'layers', 'blocks', 'props', 'parked', 'cars', 'peds', 'traffic'] as const) assert.ok(t[i][k] >= t[i - 1][k], `${k} ${t[i].tier}`);
+});
+
+test('no class ever draws a blurry picture, and what it leaves out is lost in the haze', () => {
+  for (const q of Object.values(QUALITY)) { if (q.tier !== 'software') assert.ok(q.minRatio >= 0.7, q.tier); const k = hazeFor(q, 0.0008); assert.ok(1 - Math.exp(-((k * q.blocks) ** 2)) > 0.7, q.tier); }
 });

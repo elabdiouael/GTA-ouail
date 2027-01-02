@@ -4,8 +4,16 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+/** Car models dropped into public/assets/vehicles, by name, with their size so that a new file gets a new address. */
+const ownCars = () => {
+  const dir = path.resolve(__dirname, 'public/assets/vehicles');
+  if (!fs.existsSync(dir)) return {};
+  return Object.fromEntries(fs.readdirSync(dir).filter((f) => f.endsWith('.glb')).map((f) => [f.slice(0, -4), `/assets/vehicles/${f}?v=${fs.statSync(path.join(dir, f)).size}`]));
+};
+
 export default defineConfig(() => {
   return {
+    define: {__OWN_CARS__: JSON.stringify(ownCars())},
     plugins: [
       react(),
       tailwindcss(),

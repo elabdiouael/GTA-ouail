@@ -79,7 +79,7 @@ export const DELIVERABLE_VEHICLES: DeliverableVehicleSpec[] = [
   },
   {
     id: 'del_lambo',
-    name: 'Lamborghini Revuelto V12',
+    name: 'Concept GT V12',
     brand: 'lamborghini',
     kind: 'hypercar',
     price: 25000,

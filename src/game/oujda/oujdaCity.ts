@@ -6,6 +6,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { OujdaWorld, fetchBin } from './oujdaWorld';
 import { createCityDepthMaterial, createCityMaterial, loadCityTextures, setCityDetail } from './cityMaterial';
 import { FacadeKit, readFacades } from './facadeKit';
+import { laundryModels } from './laundry';
+import { ShopSigns } from './shopSigns';
 import { Interiors, InteriorView } from './interiors';
 import { LawnField } from './lawnField';
 import { PlantField, readPlants } from './plantField';
@@ -20,6 +22,9 @@ const TREES = ['ficus', 'palm', 'olive', 'cypress', 'pine', 'fanpalm', 'orange',
 
 interface Kind { parts: THREE.InstancedMesh[]; items: Map<number, Float32Array[]>; radius: number; max: number; from: number }
 
+/** Without post-processing the canvas itself is multisampled: thin cut-out bars can fade instead of breaking up. */
+const smooth = (m: THREE.Material, on: boolean) => { m.alphaToCoverage = on; return m; };
+
 export class OujdaCity {
   readonly group = new THREE.Group();
   readonly night = { value: 0 };
@@ -27,8 +32,10 @@ export class OujdaCity {
   readonly sun = { value: new THREE.Vector3(0.4, 0.8, 0.4) };
   private lawn: LawnField | null = null; private plants: PlantField | null = null; private wires: Wires | null = null; private water: THREE.MeshBasicMaterial | null = null;
   private clock = { value: 0 };
+  /** leaves dissolve between these distances from the lens: far enough to see over a shoulder, hardly at all through one's own eyes */
+  readonly clear = { value: new THREE.Vector2(0.2, 0.7) };
   private near = { value: new THREE.Vector4(0, 0, 0, 0) };
-  kit: FacadeKit | null = null; inside: InteriorView | null = null;
+  kit: FacadeKit | null = null; private signs: ShopSigns | null = null; inside: InteriorView | null = null;
   private holes: THREE.Material | null = null; private plain: THREE.Material | null = null; private holeDepth: THREE.Material | null = null;
   private materials: THREE.Material[] = [];
   /** draws only depth, first: walls behind other walls are then skipped */
@@ -61,13 +68,14 @@ export class OujdaCity {
     const glb = (n: string) => fetchBin(base + n).then((b) => loader.parseAsync(b, ''));
     const detail = lowEnd ? null : fetchBin(base + 'detail.bin');
     const [core, props, tex] = await Promise.all([step(glb('city.bin')), step(glb('props.bin')), step(loadCityTextures(base, aniso, q.layers))]);
-    const light = { night: city.night, sun: city.sun, near: city.near }, mat = createCityMaterial(tex, light, q.relief, q.lite), cut = createCityMaterial(tex, light, q.relief, q.lite, 'cut'), depth = lowEnd ? undefined : createCityDepthMaterial(tex);
+    const light = { night: city.night, sun: city.sun, near: city.near }, mat = createCityMaterial(tex, light, q.relief, q.lite), cut = smooth(createCityMaterial(tex, light, q.relief, q.lite, 'cut'), !q.post), depth = lowEnd ? undefined : createCityDepthMaterial(tex);
     city.materials = [mat, cut]; city.addTiles(core.scene, mat, false);
     if (q.kit) {
       const pic = new THREE.TextureLoader().loadAsync(base + (q.layers > 512 ? 'goods.webp' : 'goods_half.webp')).then((t) => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso; return t; });
       const [kit, walls, rooms, places, info, goods] = await Promise.all([glb('kit.bin'), fetchBin(base + 'facades.bin'), glb('rooms.bin'), fetchBin(base + 'places.bin'), fetch(base + 'rooms.json').then((r) => r.json()), pic]), km = createCityMaterial(tex, light, q.relief, q.lite, 'kit');
       city.plain = mat; city.holes = createCityMaterial(tex, light, q.relief, q.lite, 'holes'); city.holeDepth = createCityDepthMaterial(tex, city.near); city.materials.push(city.holes, km);
       city.kit = new FacadeKit(readFacades(walls), kit.scene, km, city.near.value, q.kit, q.rooms); city.group.add(city.kit.group);
+      city.signs = new ShopSigns(city.kit.facades, q.lite ? 110 : 190, q.lite ? 90 : 220, q.lite, q.anisotropy, city.night); city.group.add(city.signs.mesh);
       world.interiors = new Interiors(city.kit.facades, places, info);
       city.inside = new InteriorView(world.interiors, rooms.scene, kit.scene, km, tex, goods, city.night, q.lite, q.rooms); city.group.add(city.inside.group);
     }
@@ -75,7 +83,10 @@ export class OujdaCity {
     if (q.lawn) { city.lawn = new LawnField(world, city.sun); city.group.add(city.lawn.mesh); }
     onProgress?.(1);
     if (!lowEnd && q.tier !== 'mini') void city.addScans(loader, base).catch((e) => console.warn('street furniture skipped', e));
-    detail?.then((b) => loader.parseAsync(b, '')).then((d) => { city.addTiles(d.scene, mat, true, cut, depth); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
+    detail?.then((b) => loader.parseAsync(b, '')).then(async (d) => {
+      const washing: number[][] = await fetch(base + 'laundry.json').then((r) => r.json()).catch(() => []), models = laundryModels();
+      models.forEach((m, k) => city.addKind(m, washing.filter((_, i) => i % 3 === k).map(([x, y, z, yaw]) => [x, y, z, yaw, 1]), q.props * 0.8, q.lite ? 24 : 60));
+      city.addTiles(d.scene, mat, true, cut, depth); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
     if (!lowEnd) city.roofs = () => { city.roofs = null; void glb('roofs.bin').then((d) => { city.addTiles(d.scene, mat, true, undefined, undefined, true); city.lastX = 1e9; }).catch((e) => console.warn('roofs skipped', e)); };
     return city;
   }
@@ -161,11 +172,11 @@ export class OujdaCity {
         if (n === 'light') material = this.lightMat;
         if (n === 'bark') { const own = m.material as THREE.MeshStandardMaterial; own.vertexColors = true; own.roughness = 0.95; own.metalness = 0; own.normalScale.setScalar(1.4); if (own.map) own.map.anisotropy = 4; material = own; }
         if (n === 'leaf') {
-          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.33, side: THREE.DoubleSide, roughness: 0.95, envMapIntensity: 0.55 });
+          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.33, side: THREE.DoubleSide, roughness: 0.95, envMapIntensity: 0.55, alphaToCoverage: !this.q.post && this.q.tier !== 'software' });
             if (this.leafMat.map) this.leafMat.map.anisotropy = 4;
             // branches between the camera and the player dissolve instead of filling the screen
             this.leafMat.onBeforeCompile = (sh) => {
-              sh.uniforms.uTime = this.clock;
+              sh.uniforms.uTime = this.clock; sh.uniforms.uClear = this.clear;
               // the crown stirs in the wind, more so further from the trunk
               sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;').replace('#include <begin_vertex>', `#include <begin_vertex>
               #ifdef USE_INSTANCING
@@ -174,7 +185,14 @@ export class OujdaCity {
               #endif`);
               sh.fragmentShader = sh.fragmentShader.replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
               float near = length(vViewPosition);
-              if (near < 4.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) > smoothstep(1.2, 4.0, near)) discard;`)
+              if (near < uClear.y) {
+                float keep = smoothstep(uClear.x, uClear.y, near);
+                #ifdef ALPHA_TO_COVERAGE
+                diffuseColor.a *= keep; if (keep < 0.05) discard;
+                #else
+                if (fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) > keep) discard;
+                #endif
+              }`).replace('#include <common>', '#include <common>\nuniform vec2 uClear;')
                 // both sides of a leaf card carry the normal of the crown
                 .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal *= faceDirection;\n#endif')
                 // sun shining through the leaves
@@ -195,7 +213,7 @@ export class OujdaCity {
     // the finest trees stand where the player can walk up to them
     const close = { high: 78, medium: 52, low: 28, mini: 0, software: 0 }[this.q.tier];
     TREES.forEach((n, t) => {
-      const items = f.trees.filter((q) => q[2] === t).map((q, i) => { const v = 0.85 + rnd(i) * 0.3; return [q[0], H(q[0], q[1]), q[1], n === 'cube' ? 0 : rnd(i + 9) * 6.28, q[3], v, v, v * (n === 'olive' ? 1.1 : 0.95)]; });
+      const items = f.trees.filter((q) => q[2] === t).map((q, i) => { const v = 0.85 + rnd(i) * 0.3; const c = /palm/.test(n) ? [0.56, 0.68, 0.44] : [1, 1, n === 'olive' ? 1.1 : 0.95]; return [q[0], H(q[0], q[1]), q[1], n === 'cube' ? 0 : rnd(i + 9) * 6.28, q[3], v * c[0], v * c[1], v * c[2]]; });
       if (!items.length) return;
       if (close) this.addKind(get(`${n}_near`), items, close, 70, true);
       this.addKind(get(n), items, r, max, true, close);
@@ -227,6 +245,14 @@ export class OujdaCity {
       if (souk && rnd(i) < 0.6) carts.push(it); else if (rnd(i + 3) < 0.10) bins.push(it);
     });
     this.benches = (f.benches ?? []).map(([x, z, h]) => [x, H(x, z), z, h]); this.bush = get('bush');
+    // the dark patch where a thing meets the ground; with ambient occlusion it comes by itself
+    if (!this.q.ao) {
+      const c = document.createElement('canvas'); c.width = c.height = 64; const g2 = c.getContext('2d')!, gr = g2.createRadialGradient(32, 32, 3, 32, 32, 32);
+      gr.addColorStop(0, 'rgba(0,0,0,.85)'); gr.addColorStop(0.35, 'rgba(0,0,0,.5)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g2.fillStyle = gr; g2.fillRect(0, 0, 64, 64);
+      const spot = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), under = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, name: 'oujda_contact' });
+      const dark = (x: number, z: number, size: number) => [x, H(x, z) + 0.035, z, 0, size];
+      this.addKind([{ geometry: spot, material: under, shadow: false }], [...f.trees.map((t) => dark(t[0], t[1], TREES[t[2]] === 'cypress' ? 3 : 1.7)), ...(f.benches ?? []).map((b) => dark(b[0], b[1], 2.3)), ...(f.poles ?? []).map((q) => dark(q[0], q[1], 0.9)), ...lamps.filter((l) => l[5] < 3).map((l) => dark(l[0], l[2], 0.8)), ...carts.map((q) => dark(q[0], q[2], 2.6)), ...bins.map((q) => dark(q[0], q[2], 1.8))], Math.min(70, r * 0.5), 180);
+    }
     this.addKind(get('cart'), carts, 150, 60); this.addKind(get('bin'), bins, 140, 50);
     // signal heads: one per approach
     const p = { x: 0, z: 0, dx: 0, dz: 0 };
@@ -295,6 +321,7 @@ export class OujdaCity {
   setQuality(q: Quality) {
     this.q = q; this.lastX = 1e9; if (this.lawn) this.lawn.mesh.visible = q.lawn;
     for (const m of this.materials) setCityDetail(m, q.relief, q.lite);
+    if (!q.post) for (const m of [...this.materials, this.leafMat]) if (m && ('CITY_CUT' in (m.defines ?? {}) || m === this.leafMat) && !m.alphaToCoverage) { m.alphaToCoverage = true; m.needsUpdate = true; }
   }
 
   setNight(k: number) { this.night.value = k; this.lampGlow.opacity = k * 0.8; this.lightMat.emissiveIntensity = 0.05 + k * 3; this.water?.color.setHex(0xdfeef2).multiplyScalar(1 - 0.72 * k); }
@@ -327,6 +354,7 @@ export class OujdaCity {
       this.bulbs.instanceMatrix.needsUpdate = true; this.bulbs.instanceColor!.needsUpdate = true;
     }
     this.clock.value = time % 4000; this.lawn?.update(x, z, time); this.plants?.update(x, z, high); this.wires?.update(x, z);
+    this.signs?.update(x, z);
     if (this.kit?.update(x, z, high)) this.cutHoles(x, z);
     if (Math.hypot(x - this.lastX, z - this.lastZ) < 18) return;
     this.lastX = x; this.lastZ = z;

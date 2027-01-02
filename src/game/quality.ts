@@ -8,10 +8,10 @@ export interface Quality {
   tier: Tier;
   /** most pixels drawn per frame, and how far the resolution may fall to keep the frame rate */
   pixels: number; minRatio: number;
-  /** ambient occlusion, bloom, depth of field and SMAA; without it the canvas is drawn directly, with MSAA if `msaa` */
-  post: boolean; msaa: boolean;
-  /** shadow map size (0 = none), half the width of the area it covers (m), and every how many frames it is redrawn */
-  shadow: number; shadowArea: number; shadowEvery: number;
+  /** bloom, lens and SMAA, with ambient occlusion if `ao`; without it the canvas is drawn directly, smoothed by MSAA */
+  post: boolean; ao: boolean;
+  /** shadow map size (0 = none), how soft its edges are (texels), half the width of the area it covers (m), and every how many frames it is redrawn */
+  shadow: number; soft: number; shadowArea: number; shadowEvery: number;
   /** facade texture layers (px), relief on walls, full or light surface shader */
   layers: number; relief: boolean; lite: boolean; anisotropy: number;
   /** how far windows, doors and shops are real geometry (m, 0 = pictures only) */
@@ -31,11 +31,11 @@ export interface Quality {
 }
 
 export const QUALITY: Record<Tier, Quality> = {
-  software: { tier: 'software', mirror: 6, pixels: 5e5, minRatio: 0.6, post: false, msaa: false, shadow: 0, shadowArea: 0, shadowEvery: 1, layers: 256, relief: false, lite: true, anisotropy: 1, kit: 0, rooms: 0, blocks: 520, detail: 0, props: 110, parked: 70, lawn: false, cars: 20, drivers: 14, peds: 14, traffic: 14, people: PEOPLE_QUALITY.low },
-  mini: { tier: 'mini', mirror: 0, pixels: 7e5, minRatio: 0.6, post: false, msaa: false, shadow: 0, shadowArea: 0, shadowEvery: 1, layers: 512, relief: false, lite: true, anisotropy: 1, kit: 14, rooms: 9, blocks: 460, detail: 60, props: 110, parked: 60, lawn: false, cars: 16, drivers: 12, peds: 13, traffic: 10, people: PEOPLE_QUALITY.low },
-  low: { tier: 'low', mirror: 5, pixels: 1.15e6, minRatio: 0.5, post: false, msaa: false, shadow: 1024, shadowArea: 42, shadowEvery: 3, layers: 512, relief: false, lite: true, anisotropy: 2, kit: 20, rooms: 14, blocks: 620, detail: 90, props: 150, parked: 90, lawn: false, cars: 22, drivers: 20, peds: 20, traffic: 16, people: PEOPLE_QUALITY.low },
-  medium: { tier: 'medium', mirror: 3, pixels: 1.9e6, minRatio: 0.55, post: false, msaa: true, shadow: 2048, shadowArea: 65, shadowEvery: 2, layers: 512, relief: true, lite: false, anisotropy: 4, kit: 34, rooms: 22, blocks: 800, detail: 130, props: 210, parked: 130, lawn: true, cars: 32, drivers: 36, peds: 30, traffic: 24, people: PEOPLE_QUALITY.medium },
-  high: { tier: 'high', mirror: 2, pixels: 3.7e6, minRatio: 0.6, post: true, msaa: true, shadow: 2048, shadowArea: 95, shadowEvery: 1, layers: 1024, relief: true, lite: false, anisotropy: 16, kit: 52, rooms: 32, blocks: 1000, detail: 170, props: 270, parked: 170, lawn: true, cars: 48, drivers: 60, peds: 42, traffic: 32, people: PEOPLE_QUALITY.high },
+  software: { tier: 'software', mirror: 6, pixels: 5e5, minRatio: 0.6, post: false, ao: false, shadow: 0, soft: 1, shadowArea: 0, shadowEvery: 1, layers: 256, relief: false, lite: true, anisotropy: 1, kit: 0, rooms: 0, blocks: 520, detail: 0, props: 110, parked: 70, lawn: false, cars: 20, drivers: 14, peds: 14, traffic: 14, people: PEOPLE_QUALITY.low },
+  mini: { tier: 'mini', mirror: 0, pixels: 7e5, minRatio: 0.7, post: false, ao: false, shadow: 0, soft: 1, shadowArea: 0, shadowEvery: 1, layers: 512, relief: false, lite: true, anisotropy: 2, kit: 14, rooms: 9, blocks: 460, detail: 60, props: 110, parked: 60, lawn: false, cars: 16, drivers: 12, peds: 16, traffic: 10, people: PEOPLE_QUALITY.low },
+  low: { tier: 'low', mirror: 5, pixels: 1.15e6, minRatio: 0.7, post: false, ao: false, shadow: 1024, soft: 1.2, shadowArea: 38, shadowEvery: 3, layers: 512, relief: false, lite: true, anisotropy: 4, kit: 20, rooms: 14, blocks: 620, detail: 90, props: 150, parked: 90, lawn: false, cars: 22, drivers: 20, peds: 26, traffic: 16, people: PEOPLE_QUALITY.low },
+  medium: { tier: 'medium', mirror: 3, pixels: 1.9e6, minRatio: 0.7, post: true, ao: false, shadow: 2048, soft: 1.8, shadowArea: 60, shadowEvery: 2, layers: 512, relief: true, lite: false, anisotropy: 8, kit: 34, rooms: 22, blocks: 800, detail: 130, props: 210, parked: 130, lawn: true, cars: 32, drivers: 36, peds: 36, traffic: 24, people: PEOPLE_QUALITY.medium },
+  high: { tier: 'high', mirror: 2, pixels: 3.7e6, minRatio: 0.7, post: true, ao: true, shadow: 4096, soft: 2.4, shadowArea: 95, shadowEvery: 1, layers: 1024, relief: true, lite: false, anisotropy: 16, kit: 52, rooms: 32, blocks: 1000, detail: 170, props: 270, parked: 170, lawn: true, cars: 48, drivers: 60, peds: 42, traffic: 32, people: PEOPLE_QUALITY.high },
 };
 
 /** Guesses the class of a card from the name the browser reports. Phones start low: that looks nearly the same on a small screen, stays cool and fits their memory. */

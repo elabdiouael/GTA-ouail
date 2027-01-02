@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2027-01-02 00:28 · 12 files · ~10,736 tokens_
+_llm_extractor v3.0 · 2027-01-02 10:14 · 12 files · ~10,804 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 43, py 19, tsx 11, js 9, md 4, json 4, bash 2, html 1, yaml 1, css 1
+**Files:** ts 50, py 28, tsx 11, js 9, json 5, md 4, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -14,16 +14,16 @@ _llm_extractor v3.0 · 2027-01-02 00:28 · 12 files · ~10,736 tokens_
 GTA-ouail/
   .github/workflows/
     ai-context-map.yml
-  public/ (2 files omitted)
+  public/ (3 files omitted)
   scripts/ (2 files omitted)
   src/
     components/
       NoWebGl.tsx [sig]
       RotateHint.tsx [sig]
-      TouchControls.tsx [sig]
+      TitleScreen.tsx [sig]
       … +6 files omitted
     game/
-      oujda/ (7 files omitted)
+      oujda/ (14 files omitted)
       vehicleModels.ts [sig]
       … +33 files omitted
     App.tsx [sig]
@@ -34,7 +34,7 @@ GTA-ouail/
     characters/ (5 files omitted)
     oujda/
       facade_models.py [sig]
-      … +15 files omitted
+      … +24 files omitted
     people/ (1 files omitted)
     vehicles/ (3 files omitted)
     README.md
@@ -61,10 +61,10 @@ GTA-ouail/
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/png" href="/icons/192.png" />
     <link rel="apple-touch-icon" href="/icons/180.png" />
-    <title>GTA VII: Solaris</title>
-    <meta name="description" content="An expansive 3D open-world action sandbox set across six coastal districts of Solaris Bay, featuring articulated procedural character animations, drivable supercars and helicopters, dynamic day/night cycles, AI traffic, and police pursuits." />
-    <meta property="og:title" content="GTA VII: Solaris" />
-    <meta property="og:description" content="Explore the six coastal districts of Solaris Bay in 3D with ultra-fluid procedural animations, supercars, helicopters, and dynamic police chases." />
+    <title>GTA VII: Oujda</title>
+    <meta name="description" content="Oujda, Morocco, as an open world: the real streets and buildings of the city, its medina, gardens and markets, with people, cars, helicopters, police and missions." />
+    <meta property="og:title" content="GTA VII: Oujda" />
+    <meta property="og:description" content="Oujda, Morocco, as an open world: the real streets and buildings of the city, its medina, gardens and markets, with people, cars, helicopters, police and missions." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -164,7 +164,7 @@ const INITIAL_HUD: HudSnapshot = {
   gameState: 'title',
   timeOfDay: 'golden',
   clockText: '17:20',
-  district: 'Downtown Solaris',
+  district: 'Oujda',
   health: 100,
   maxHealth: 100,
   armor: 100,
@@ -194,9 +194,9 @@ const INITIAL_HUD: HudSnapshot = {
   headlightsHigh: false,
   interactPrompt: null,
   customsPrompt: null,
-  missionTitle: 'Solaris Midnight Sprint',
-  missionObjective: 'Race through all 5 coastal boulevard checkpoints (1/5)',
-  missionDistanceM: 116,
+  missionTitle: 'Rallye Oujda',
+  missionObjective: '',
+  missionDistanceM: null,
   bannerText: null,
   bannerSubtext: null,
   bannerTone: 'gold',
@@ -361,39 +361,29 @@ import { canFullscreen, enterFullscreen } from '../screen';
 export function RotateHint({ onDismiss }: { onDismiss: () => void }) { … }
 ```
 
-### src/components/TouchControls.tsx · signatures only
+### src/components/TitleScreen.tsx · signatures only
 ```tsx
-import { memo, PointerEvent as ReactPointerEvent, ReactNode, useCallback, useEffect, useRef } from 'react';
-import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RefreshCw, RotateCcw, ShieldHalf, Target, Zap } from 'lucide-react';
+import { useState } from 'react';
+import { Maximize } from 'lucide-react';
+import { canFullscreen, enterFullscreen, isInstalled } from '../screen';
+import { TimeOfDay } from '../game/types';
 
-export type TouchAction = 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim' | 'cover' | 'reload';
-
-interface TouchControlsProps {
-  mode: 'foot' | 'car' | 'heli';
-  armed: boolean;
-  crouching: boolean;
-  police: boolean;
-  canEnter: boolean;
-  cover: 'none' | 'near' | 'in';
-  aiming: boolean;
-  lowAmmo: boolean;
-  onMove: (x: number, y: number) => void;
-  onLook: (dx: number, dy: number) => void;
-  onAction: (action: TouchAction, active?: boolean) => void;
-  onCamera: () => void;
-  onRadio: () => void;
+interface TitleScreenProps {
+  timeOfDay: TimeOfDay;
+  cityProgress: number;
+  onStart: () => void;
+  onSelectTimeOfDay: (tod: TimeOfDay) => void;
+  touch: boolean;
 }
 
-const HELD: TouchAction[] = ['attack', 'aim', 'jump_drift', 'sprint_nitro'];
+const TIME_PRESETS: { id: TimeOfDay; label: string }[] = [
+  { id: 'golden', label: 'Golden Hour' },
+  { id: 'noon', label: 'High Noon' },
+  { id: 'sunset', label: 'Sunset' },
+  { id: 'night', label: 'Midnight' },
+];
 
-export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, canEnter, cover, aiming, lowAmmo, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) { … });
-
-const TONES = { plain: '', red: 'touch-red', green: 'touch-green', blue: 'touch-blue', amber: 'touch-amber' };
-
-function Pad({ name, icon, size, tall, right, bottom, tone = 'plain', on, onHold, onDrag }: {
-  name: string; icon: ReactNode; size: number; tall?: number; right: number; bottom: number; tone?: keyof typeof TONES; on?: boolean;
-  onHold: (down: boolean) => void; onDrag?: (dx: number, dy: number) => void;
-}) { … }
+export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDay, touch }: TitleScreenProps) { … }
 ```
 
 ### src/game/vehicleModels.ts · signatures only
@@ -636,9 +626,12 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 |---|---|---|
 | Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
 | Oujda: streets, blocks, stadium, landmarks, facades modelled and baked in Blender | `oujda/build.sh <python> <work dir> <node dir> <scan pictures dir> [fast]` | `public/world/oujda/` |
+| Oujda: gardens, squares, cemeteries | `oujda/gardens.py` (planned in `build_layout.py`), `oujda/green.py` (built in `build_city.py`) | part of `city.bin`, `detail.bin`, `plants.bin` |
+| Oujda: windows, doors and shop fronts as real geometry near the player | `oujda/kit.py <work dir>`, from the same models as the facade sheets | `public/world/oujda/kit.bin`, `facades.bin` |
+| Oujda: shops and homes to walk into, with baked light | `oujda/goods.py`, `oujda/rooms.py` (parts in `roomkit.py`), `oujda/pack_rooms.py`; `oujda/place_rooms.py` decides which door leads where and has to run after every `build_city.py` | `goods*.webp`, `rooms.bin`, `rooms.json`, `places.bin` |
 | Oujda: half-size texture sheets for phones and weak computers | `oujda/half.py <public/world/oujda>` (part of `build.sh`) | `public/world/oujda/*_half.webp` |
 | Oujda: trees and bushes from scanned plants | `oujda/leaf_sheet.py`, `oujda/bark.py`, then `oujda/build_props.py` and `oujda/compress.mjs` (gzip the result to `props.bin`) | `public/world/oujda/props.bin` |
-| Oujda: scanned street furniture (café tables, cabinets, dustbins, crates) | `oujda/scans.mjs <poly haven models dir> <out.glb>` | `public/world/oujda/scans.glb` |
+| Oujda: scanned street furniture (café tables, cabinets, dustbins, crates, air conditioners) | `oujda/scans.mjs <poly haven models dir> <out.glb>` | `public/world/oujda/scans.glb` |
 | Oujda: lawn and bare earth from photographs | `oujda/ground.py`, then `oujda/half.py` | `public/world/oujda/material_*.webp` |
 | Photographed skies | `env/sky.py <dir> <out>` | `public/world/env/*.webp` |
 | View from the driver's seat, weapons in the hands | `vehicles/build_cockpit.py`, `people/build_guns.py`, then `pack.mjs` | `public/models/vehicles/cockpit.glb`, `public/models/weapons/guns.glb` |
@@ -650,9 +643,9 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 
 `n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places. A second extract in `<work>/ext/` is merged by id (the quarter around the Stade d'Honneur).
 `oujda/stadium.py` holds the Stade d'Honneur, measured from aerial photographs; missing streets of houses are filled in along the real street grid.
-The bridge between Solaris and Oujda, the coast, shop signs and building facades are invented; street layout, street names, building footprints and landmark positions come from the map data.
+Shop signs and building facades are invented; street layout, street names, building footprints and landmark positions come from the map data.
 
-URL switches: `?autostart=1`, `?city=solaris`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
+URL switches: `?autostart=1`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
 Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts src/game/eyes.test.ts`
 ```
@@ -665,11 +658,11 @@ Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src
 Upper-floor sheets are 3 bays x 3 storeys (9.6 x 9.3 m), street-level sheets 3 units x 1 storey (9.6 x 4 m).
 color = albedo x ambient occlusion ; normal = tangent normal ; mask = R tintable wall, G glass 1 / lit sign .5, B depth
 """
-import sys, math, os, random
+import sys, math, os, random, pickle, zlib
 import bpy, numpy as np, shapely
 from shapely.geometry import Polygon, box
 from shapely import affinity
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 WORK, PICS, OUT = sys.argv[1:4]; os.makedirs(OUT, exist_ok=True)
 W, B, F = 9.6, 3.2, 3.1; RES = 1024; ZLO, ZHI = -.8, .3
 UPPER = ["resid", "deco", "moor", "modern", "medina", "glass", "office", "side", "riad"]; STREET = ["shopA", "shopB", "shopC", "shopD", "shopE", "doors", "medinaG", "arcade"]; EXTRA = {"railing": 1.0, "clock": 9.6, "seats": .8}
@@ -747,60 +740,70 @@ AR = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 SHOPS = [("Boulangerie El Baraka", "مخبزة البركة", (150, 40, 32)), ("Café Ziri", "مقهى زيري", (34, 66, 52)), ("Pharmacie Al Amal", "صيدلية الأمل", (20, 110, 74)), ("Téléboutique Oriental", "هواتف الشرق", (24, 70, 140)), ("Épicerie Lazaret", "مواد غذائية", (182, 116, 30)), ("Coiffure Salon", "صالون الحلاقة", (60, 34, 66)),
   ("Tissus Andalous", "الأثواب الأندلسية", (120, 26, 60)), ("Snack Angad", "سناك أنكاد", (190, 62, 28)), ("Librairie El Massira", "مكتبة المسيرة", (30, 58, 104)), ("Bijouterie Oujda", "مجوهرات وجدة", (48, 40, 32)), ("Pâtisserie Karane", "حلويات كران", (168, 92, 40)), ("Quincaillerie", "عقاقير", (66, 72, 78)),
   ("Épices du Souk", "عطارة السوق", (156, 72, 28)), ("Babouches & Cuir", "بلغة وجلد", (104, 62, 34)), ("Chaussures Sport", "أحذية رياضية", (26, 34, 48))]
-def sign(fr, ar, c):
+def sign(fr, ar, c, ink=(250, 240, 214), style="board", w=1200, h=280):
+    """board: framed; letters: on a plain ground; neon: glowing; stack: Arabic above French"""
     ...
 C3 = lambda c, k=1.0: "#%d,%d,%d" % tuple(int(max(0, min(255, v * k))) for v in c)
 def shelf(x0, x1, y, z, m="wood", d=.28): bx(m, x0, x1, y - .03, y, z - d, z + .02)
 def rows(x0, x1, y0, y1, n, z, m="wood"):
     ...
-def panel(x0, x1, y0, y1, z, m): bx(m, x0, x1, y0, y1, z - .30, z - .28)
-def bottle(x, y, h, c, z): r = h * .13; bev(c, x - r, x + r, y, y + h * .66, z - .14, z - .04, r * .5); bx(c, x - r * .38, x + r * .38, y + h * .62, y + h * .93, z - .11, z - .07); bx("#235,230,214", x - r * 1.01, x + r * 1.01, y + h * .2, y + h * .46, z - .05, z - .036); bx("#40,40,44", x - r * .45, x + r * .45, y + h * .93, y + h, z - .12, z - .06)
-def can(x, y, c, z, h=.13, r=.042): bev(c, x - r, x + r, y, y + h, z - .14, z - .03, .018); bx("#205,206,204", x - r, x + r, y + h, y + h + .010, z - .13, z - .04); bx("#238,232,214", x - r * .7, x + r * .7, y + h * .3, y + h * .62, z - .04, z - .027)
-def heap(x, y, w, c, z, n=3, r=.045):
-    ...
-def vitrine(x0, x1, z, fill, top=.95, m="alu"):
-    """glass counter lit from inside"""
-    ...
-def bread(x0, x1, y0, y1, z):
-    ...
-def cakes(x0, x1, y, z):
-    ...
-def pastry(x0, x1, y0, y1, z):
-    ...
-def pharmacy(x0, x1, y0, y1, z):
-    ...
-def grocery(x0, x1, y0, y1, z):
-    ...
-def salon(x0, x1, y0, y1, z):
-    ...
-def fabrics(x0, x1, y0, y1, z):
-    ...
-def snack(x0, x1, y0, y1, z):
-    ...
-def jewels(x0, x1, y0, y1, z):
-    ...
-def hardware(x0, x1, y0, y1, z):
-    ...
-def spices(x0, x1, y0, y1, z):
-    ...
-def slippers(x0, x1, y0, y1, z):
-    ...
-def books(x0, x1, y0, y1, z):
-    ...
-def cafe(x0, x1, y0, y1, z):
-    ...
 def pottery(x0, x1, y0, y1, z):
     ...
-BACK = {0: bread, 1: cafe, 2: pharmacy, 4: grocery, 5: salon, 6: fabrics, 7: snack, 8: books, 9: jewels, 10: pastry, 11: hardware, 12: spices, 13: slippers}
 def crates(x0, x1):
     """fruit in boxes, tipped towards the street"""
     ...
 def sacks(x0, x1):
     ...
-def front(i, x0, x1):
-    ...
 def lantern(x, y, z=.12):
     ...
+ROOMS = ["bakery", "cafe", "pharmacy", "phones", "grocery", "barber", "fabrics", "snack", "library", "jeweller", "pastry", "hardware", "spices", "slippers", "shoes"]
+PANES, GAPS = [], {}
+c3 = lambda *c: "#%d,%d,%d" % c
+def board(i, x0, x1, y0, y1, z=.14, c=None, ink=(250, 240, 214), style="board", frame=None, t=.03):
+    ...
+def opening(P, m="wall2", d=.12): HOLES.append(P); sides(m, P, -d, 0); q = P.bounds; bx("conc", q[0], q[2], 0, .165, -.14, -.008)
+def pane(x0, x1, y0, y1, z=-.06, fm="alu", t=.045, nx=1, ny=1):
+    """shop window: frame, and clear glass that only the near model shows"""
+    ...
+def base(x0, x1, h, m, z=.0, top="trim"): bx(m, x0, x1, 0, h, -.14, z + .02); bx(top, x0, x1, h, h + .04, -.16, z + .06)
+def doorframe(a, b, h, m="alu", t=.05, leaf=None):
+    """the door itself stands open, folded inwards"""
+    ...
+def lampwall(x, y): bx("iron", x - .012, x + .012, y + .1, y + .14, 0, .2); cyl("iron", x, y + .02, .09, .1, .2, 10); bx("light", x - .05, x + .05, y - .02, y + .02, .1, .2)
+def spot(x, y, z=.3): bx("iron", x - .012, x + .012, y, y + .03, 0, z); bx("iron", x - .06, x + .06, y - .04, y + .03, z - .08, z); bx("light", x - .05, x + .05, y - .05, y - .04, z - .07, z - .01)
+def tiles(x0, x1, y0, y1, c, s=.16, z=.02):
+    ...
+def f_bakery(i, x):
+    ...
+def f_cafe(i, x):
+    ...
+def f_pharmacy(i, x):
+    ...
+def f_phones(i, x):
+    ...
+def f_grocery(i, x):
+    ...
+def f_barber(i, x):
+    ...
+def f_fabrics(i, x):
+    ...
+def f_snack(i, x):
+    ...
+def f_library(i, x):
+    ...
+def f_jeweller(i, x):
+    ...
+def f_pastry(i, x):
+    ...
+def f_hardware(i, x):
+    ...
+def f_spices(i, x):
+    ...
+def f_slippers(i, x):
+    ...
+def f_shoes(i, x):
+    ...
+FRONTS = [f_bakery, f_cafe, f_pharmacy, f_phones, f_grocery, f_barber, f_fabrics, f_snack, f_library, f_jeweller, f_pastry, f_hardware, f_spices, f_slippers, f_shoes]
 def shop(k):
     ...
 def leafdoor(P, m, z=-.18, stud=False):
@@ -825,11 +828,14 @@ def image(key):
     ...
 def material(name, mode):
     ...
+def rooms_behind(sc, name):
+    """the lit interiors stand behind the openings while the front is photographed"""
+    ...
 def bake(name):
     ...
 if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 83 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (215 KB)
+- omitted (budget): 100 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (3896 KB), src/game/gameEngine.ts (217 KB)

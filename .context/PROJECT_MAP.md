@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2027-01-02 10:14 · 12 files · ~10,804 tokens_
+_llm_extractor v3.0 · 2027-01-02 11:19 · 12 files · ~10,969 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 50, py 28, tsx 11, js 9, json 5, md 4, bash 2, html 1, yaml 1, css 1
+**Files:** ts 58, py 30, tsx 11, js 9, json 5, md 4, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -25,13 +25,13 @@ GTA-ouail/
     game/
       oujda/ (14 files omitted)
       vehicleModels.ts [sig]
-      … +33 files omitted
+      … +41 files omitted
     App.tsx [sig]
     index.css
     main.tsx
     screen.ts [omitted]
   tools/
-    characters/ (5 files omitted)
+    characters/ (7 files omitted)
     oujda/
       facade_models.py [sig]
       … +24 files omitted
@@ -638,6 +638,7 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 | Light panoramas | `oujda/environments.py <work>/env <out>` | `public/world/env/` |
 | People: 35 Rocketbox avatars to one skeleton with fingers and face bones, 3 levels of detail each, 2K atlases | `characters/build_people.py` (see its header), then `characters/textures.mjs` for the WebP sizes of each quality class and `oujda/compress.mjs` | `public/models/people/<name>.glb`, `<name>_{c,n}<size>.webp` |
 | People: 89 motion capture clips with fingers | `characters/build_clips.py` (see its header; the armed stance is taken over from the existing `clips.bin`) | `public/models/people/clips.bin` |
+| People: blows, kicks, rolls and getting up from the CMU motion capture database | `characters/build_actions.py` (uses `bvh.py`), then `characters/build_clips.py ... pack` | the `act_*` clips of `public/models/people/clips.bin` |
 | Light copy of a detailed car | `vehicles/lite.mjs in.glb out.glb 0.07` | `public/models/vehicles/ferrari_lite.glb` |
 | Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
 
@@ -647,7 +648,9 @@ Shop signs and building facades are invented; street layout, street names, build
 
 URL switches: `?autostart=1`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
-Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts src/game/eyes.test.ts`
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts src/game/eyes.test.ts src/game/carDynamics.test.ts src/game/ragdoll.test.ts src/game/brawl.test.ts`
+
+Where the game logic for movement lives: `src/game/carDynamics.ts` (tyres, gearbox, suspension), `src/game/ragdoll.ts` (falling bodies), `src/game/brawl.ts` (fist fights), `src/game/officer.ts` (police on foot), `src/game/peopleRig.ts` (turns all of that into a pose).
 ```
 
 ### tools/oujda/facade_models.py · signatures only
@@ -837,5 +840,5 @@ if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 100 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (3896 KB), src/game/gameEngine.ts (217 KB)
+- omitted (budget): 110 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (3896 KB), src/game/gameEngine.ts (254 KB)

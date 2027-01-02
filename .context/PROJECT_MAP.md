@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2027-01-01 21:26 · 13 files · ~10,593 tokens_
+_llm_extractor v3.0 · 2027-01-02 00:28 · 12 files · ~10,736 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 41, py 14, tsx 11, js 7, md 4, json 4, bash 2, html 1, yaml 1, css 1
+**Files:** ts 43, py 19, tsx 11, js 9, md 4, json 4, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -20,13 +20,12 @@ GTA-ouail/
     components/
       NoWebGl.tsx [sig]
       RotateHint.tsx [sig]
-      TitleScreen.tsx [sig]
       TouchControls.tsx [sig]
-      … +5 files omitted
+      … +6 files omitted
     game/
       oujda/ (7 files omitted)
       vehicleModels.ts [sig]
-      … +31 files omitted
+      … +33 files omitted
     App.tsx [sig]
     index.css
     main.tsx
@@ -35,9 +34,11 @@ GTA-ouail/
     characters/ (5 files omitted)
     oujda/
       facade_models.py [sig]
-      … +11 files omitted
-    vehicles/ (2 files omitted)
+      … +15 files omitted
+    people/ (1 files omitted)
+    vehicles/ (3 files omitted)
     README.md
+    pack.mjs [omitted]
   index.html
   vite.config.ts [sig]
   … +7 files omitted
@@ -201,7 +202,7 @@ const INITIAL_HUD: HudSnapshot = {
   bannerTone: 'gold',
   muted: false,
   radioStation: 'Radio Off',
-  cameraMode: 'chase',
+  cameraMode: 'eyes',
   reloading: false,
   aiming: false,
   aimHeld: false,
@@ -360,31 +361,6 @@ import { canFullscreen, enterFullscreen } from '../screen';
 export function RotateHint({ onDismiss }: { onDismiss: () => void }) { … }
 ```
 
-### src/components/TitleScreen.tsx · signatures only
-```tsx
-import { useState } from 'react';
-import { Maximize } from 'lucide-react';
-import { canFullscreen, enterFullscreen, isInstalled } from '../screen';
-import { TimeOfDay } from '../game/types';
-
-interface TitleScreenProps {
-  timeOfDay: TimeOfDay;
-  cityProgress: number;
-  onStart: (where: 'oujda' | 'solaris') => void;
-  onSelectTimeOfDay: (tod: TimeOfDay) => void;
-  touch: boolean;
-}
-
-const TIME_PRESETS: { id: TimeOfDay; label: string }[] = [
-  { id: 'golden', label: 'Golden Hour' },
-  { id: 'noon', label: 'High Noon' },
-  { id: 'sunset', label: 'Vice Sunset' },
-  { id: 'night', label: 'Midnight' },
-];
-
-export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDay, touch }: TitleScreenProps) { … }
-```
-
 ### src/components/TouchControls.tsx · signatures only
 ```tsx
 import { memo, PointerEvent as ReactPointerEvent, ReactNode, useCallback, useEffect, useRef } from 'react';
@@ -453,6 +429,7 @@ export interface VehicleRig {
   setDoorOpen: (openRatio: number) => void;
   doorHandle: () => [number, number, number] | null;
   setDetail: (near: boolean, shadow: boolean) => void;
+  setInside: (on: boolean) => void;
   dispose: () => void;
 }
 interface VehicleTextureBag { contactShadowMap: THREE.Texture }
@@ -518,6 +495,9 @@ export async function loadParkedModels(): Promise<Map<string, { … }>> {
 let shared: { solid: THREE.MeshStandardMaterial; glass: THREE.MeshPhysicalMaterial; beam: THREE.MeshBasicMaterial; cone: THREE.BufferGeometry; plane: THREE.BufferGeometry } | null = null;
 function beamTexture() { … }
 function sharedKit() { … }
+let insideShared: { glass: THREE.Material; solid: THREE.MeshStandardMaterial; box: THREE.Box3; cab: { value: THREE.Vector4 }; tall: { value: number }; edge: { value: THREE.Vector4 }; inv: { value: THREE.Matrix4 }; paint: (from: THREE.MeshPhysicalMaterial) => THREE.Material } | null = null;
+function insideKit() { … }
+function windscreenEdge(body: THREE.Object3D, glass: THREE.Material, seat: number, out: THREE.Vector4) { … }
 export const setHeadlightBeams = (k: number) => { … };
 function lampMaterial() { … }
 
@@ -657,6 +637,11 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 | Oujda: download map data | `oujda/fetch_overture.py <theme> <type> <xmin,ymin,xmax,ymax> <work>/oujda_<n>.parquet` | parquet extracts |
 | Oujda: streets, blocks, stadium, landmarks, facades modelled and baked in Blender | `oujda/build.sh <python> <work dir> <node dir> <scan pictures dir> [fast]` | `public/world/oujda/` |
 | Oujda: half-size texture sheets for phones and weak computers | `oujda/half.py <public/world/oujda>` (part of `build.sh`) | `public/world/oujda/*_half.webp` |
+| Oujda: trees and bushes from scanned plants | `oujda/leaf_sheet.py`, `oujda/bark.py`, then `oujda/build_props.py` and `oujda/compress.mjs` (gzip the result to `props.bin`) | `public/world/oujda/props.bin` |
+| Oujda: scanned street furniture (café tables, cabinets, dustbins, crates) | `oujda/scans.mjs <poly haven models dir> <out.glb>` | `public/world/oujda/scans.glb` |
+| Oujda: lawn and bare earth from photographs | `oujda/ground.py`, then `oujda/half.py` | `public/world/oujda/material_*.webp` |
+| Photographed skies | `env/sky.py <dir> <out>` | `public/world/env/*.webp` |
+| View from the driver's seat, weapons in the hands | `vehicles/build_cockpit.py`, `people/build_guns.py`, then `pack.mjs` | `public/models/vehicles/cockpit.glb`, `public/models/weapons/guns.glb` |
 | Light panoramas | `oujda/environments.py <work>/env <out>` | `public/world/env/` |
 | People: 35 Rocketbox avatars to one skeleton with fingers and face bones, 3 levels of detail each, 2K atlases | `characters/build_people.py` (see its header), then `characters/textures.mjs` for the WebP sizes of each quality class and `oujda/compress.mjs` | `public/models/people/<name>.glb`, `<name>_{c,n}<size>.webp` |
 | People: 89 motion capture clips with fingers | `characters/build_clips.py` (see its header; the armed stance is taken over from the existing `clips.bin`) | `public/models/people/clips.bin` |
@@ -669,7 +654,7 @@ The bridge between Solaris and Oujda, the coast, shop signs and building facades
 
 URL switches: `?autostart=1`, `?city=solaris`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
-Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts`
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts src/game/eyes.test.ts`
 ```
 
 ### tools/oujda/facade_models.py · signatures only
@@ -846,5 +831,5 @@ if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 73 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (208 KB)
+- omitted (budget): 83 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (2196 KB), src/game/gameEngine.ts (215 KB)

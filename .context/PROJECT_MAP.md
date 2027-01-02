@@ -1,11 +1,11 @@
 # Project: GTA-ouail
-_llm_extractor v3.0 · 2027-01-02 11:19 · 12 files · ~10,969 tokens_
+_llm_extractor v3.0 · 2027-01-02 12:58 · 11 files · ~11,400 tokens_
 
 > **How to read:** comments and import/using/package lines are stripped; files marked `[sig]` show signatures only: `{ … }` / `...` = body omitted; `[omitted]` = exists in the project but left out (token budget); `***` = redacted secret.
 
 ## Overview
 **Stack:** React 19, Express, Three.js, Tailwind, TypeScript, Vite
-**Files:** ts 58, py 30, tsx 11, js 9, json 5, md 4, bash 2, html 1, yaml 1, css 1
+**Files:** ts 63, py 31, js 11, tsx 11, json 6, md 5, bash 2, html 1, yaml 1, css 1
 **Manifests:**
 - `package.json` — scripts: dev=`vite --port=3000 --host=0.0.0.0` | build=`vite build` | preview=`vite preview` | clean=`rm -rf dist server.js` | lint=`tsc --noEmit` · deps: @google/genai@2.4.0, @tailwindcss/vite@4.3.3, @types/three@0.188.0, @vitejs/plugin-react@6.1.1, dotenv@17.2.3, express@4.21.2, lucide-react@0.546.0, n8ao@2.1.2, postprocessing@6.39.7, react@19.0.1, react-dom@19.0.1, three@0.188.0, vite@8.3.0 · devDeps: @types/express, @types/node, @types/react, @types/react-dom, autoprefixer, esbuild, tailwindcss, tsx, typescript
 
@@ -14,18 +14,22 @@ _llm_extractor v3.0 · 2027-01-02 11:19 · 12 files · ~10,969 tokens_
 GTA-ouail/
   .github/workflows/
     ai-context-map.yml
-  public/ (3 files omitted)
+  public/
+    assets/vehicles/
+      README.md
+    basis/ (1 files omitted)
+    draco/ (1 files omitted)
+    models/people/ (1 files omitted)
+    world/oujda/ (2 files omitted)
   scripts/ (2 files omitted)
   src/
     components/
-      NoWebGl.tsx [sig]
-      RotateHint.tsx [sig]
       TitleScreen.tsx [sig]
-      … +6 files omitted
+      … +8 files omitted
     game/
-      oujda/ (14 files omitted)
+      oujda/ (16 files omitted)
       vehicleModels.ts [sig]
-      … +41 files omitted
+      … +44 files omitted
     App.tsx [sig]
     index.css
     main.tsx
@@ -34,9 +38,9 @@ GTA-ouail/
     characters/ (7 files omitted)
     oujda/
       facade_models.py [sig]
-      … +24 files omitted
+      … +25 files omitted
     people/ (1 files omitted)
-    vehicles/ (3 files omitted)
+    vehicles/ (4 files omitted)
     README.md
     pack.mjs [omitted]
   index.html
@@ -85,6 +89,8 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+
+const ownCars = () => { … };
 
 export default defineConfig(() => { … });
 ```
@@ -144,6 +150,22 @@ jobs:
             git commit -m "chore(ai): update PROJECT_MAP.md [skip ci]"
             git push
           fi
+```
+
+### public/assets/vehicles/README.md
+```md
+# Your own car models
+
+Drop a `.glb` here with the name of the car it replaces, then build again (or restart `npm run dev`). If a file is missing the game keeps its own model.
+
+`petit_taxi.glb` `grand_taxi.glb` `sedan.glb` `hatch.glb` `s600.glb` `phantom.glb` `g63.glb` `pickup.glb` `van.glb` `porsche.glb` `lamborghini.glb` `ferrari.glb` `bugatti.glb` `charger_police.glb` `swat_suv.glb`
+
+- Front towards **+Z**, metres, Y up. The length is fitted to the car it replaces.
+- 30,000 to 60,000 triangles, textures 1K or 2K, under 5 MB. Draco, Meshopt and KTX2 are all read.
+- Wheels as separate nodes: `wheel_fl` `wheel_fr` `wheel_rl` `wheel_rr`.
+- Material names the game recognises: `paint` (takes the colour of the car), `glass`, `tire`, `rim`, `trim`. Anything else keeps its own textures.
+- The doors of these models do not open.
+- Only use models whose licence allows it (CC0 or CC BY) and add their author to `CREDITS.md`.
 ```
 
 ### src/App.tsx · signatures only
@@ -340,27 +362,6 @@ import './index.css';
 createRoot(document.getElementById('root')!).render(<App />);
 ```
 
-### src/components/NoWebGl.tsx · signatures only
-```tsx
-export function hasWebGl(): boolean { … }
-
-const STEPS: [string, string][] = [
-  ['1', 'F Chrome, 7ell chrome://settings/system'],
-  ['2', 'Ch3el "Use graphics acceleration when available"'],
-  ['3', 'Wrek 3la Relaunch, mn b3d rje3 l had la page'],
-];
-
-export function NoWebGl() { … }
-```
-
-### src/components/RotateHint.tsx · signatures only
-```tsx
-import { RotateCw } from 'lucide-react';
-import { canFullscreen, enterFullscreen } from '../screen';
-
-export function RotateHint({ onDismiss }: { onDismiss: () => void }) { … }
-```
-
 ### src/components/TitleScreen.tsx · signatures only
 ```tsx
 import { useState } from 'react';
@@ -389,6 +390,7 @@ export function TitleScreen({ timeOfDay, cityProgress, onStart, onSelectTimeOfDa
 ### src/game/vehicleModels.ts · signatures only
 ```ts
 import * as THREE from 'three';
+import { carDecals, decalMaterial, plateBoxes } from './vehicleDecals';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { VehicleBrand, VehicleKind } from './types';
@@ -449,19 +451,23 @@ export const VEHICLE_SPECS: Record<VehicleBrand, VehicleSpec> = {
   scooter: V('Mobylette', 'moto', 0.72, 1.85, 0.24, [0, 0.62, -0.28], 140, 30, 15, 3.9, [0xa01818, 0x1d4f8f, 0x1c1d20, 0xdadada]),
   triporteur: V('Triporteur', 'moto', 1.28, 3.0, 0.28, [0, 0.66, 0.12], 520, 21, 9, 2.6, [0x1d5fa8, 0xa8201c, 0x2f7a3c]),
   porsche: V('Porsche 911 GT3 RS', 'hypercar', 1.88, 4.52, 0.345, [0.36, 0.28, -0.06], 1450, 66, 29, 3.35, [0xdce3eb, 0xf2c21a, 0x2f7a3c]),
-  lamborghini: V('Lamborghini Revuelto', 'hypercar', 2.03, 4.8, 0.345, [0.4, 0.2, 0], 1700, 72, 32, 3.05, [0xf08a10, 0x7fae1c, 0xf2f3f4]),
+  lamborghini: V('Concept GT', 'hypercar', 2.24, 4.38, 0.384, [0.37, 0.24, 0], 1700, 72, 32, 3.05, [0xf08a10, 0x7fae1c, 0xf2f3f4]),
   bugatti: V('Bugatti Chiron', 'hypercar', 2.04, 4.56, 0.36, [0.38, 0.24, 0], 1950, 78, 35, 3.0, [0x0e54c4]),
   ferrari: V('Ferrari 458', 'hypercar', 1.94, 4.53, 0.34, [0.38, 0.24, -0.1], 1550, 71, 31, 3.15, [0xd9141e]),
-  charger_police: V('Sûreté Nationale', 'police', 1.9, 4.9, 0.36, [0.4, 0.5, 0.05], 1950, 62, 28, 2.85, [0xf2f4f6]),
+  charger_police: V('Sûreté Nationale', 'police', 1.77, 4.45, 0.315, [0.38, 0.5, 0.06], 1950, 62, 28, 2.85, [0xf2f4f6]),
   swat_suv: V('Unité Spéciale', 'swat', 2.24, 5.7, 0.5, [0.48, 1.16, 0.42], 4200, 58, 26, 2.6, [0x141a24]),
   h160_heli: V('Airbus H160', 'helicopter', 2.8, 7, 0, [0.42, 1.0, 0.95], 3200, 62, 20, 2.35, [0x121c2e]),
   police_heli: V('Air One', 'helicopter', 2.8, 7, 0, [0.42, 1.0, 0.95], 3200, 65, 24, 2.5, [0x0f172a]),
 };
+declare const __OWN_CARS__: Record<string, string> | undefined;
+const OWN: Record<string, string> = typeof __OWN_CARS__ === 'undefined' ? {} : __OWN_CARS__;
+const LITE: Partial<Record<VehicleBrand, string>> = { lamborghini: 'lamborghini_lite' };
+const fileOf = (b: VehicleBrand) => ( … ) || FILE[b] || b;
 const FILE: Partial<Record<VehicleBrand, string>> = { g63: 'suv' };
 
 const LAMPS = ['headlight', 'brake', 'reverse', 'blinker_l', 'blinker_r', 'siren_red', 'siren_blue', 'sign'];
 type Part = 'paint' | 'glass' | 'solid' | 'lamp';
-interface Baked { body: Partial<Record<Part, THREE.BufferGeometry>>; wheels: { geo: THREE.BufferGeometry; x: number; y: number; z: number; front: boolean }[]; door?: { parts: Partial<Record<Part, THREE.BufferGeometry>>; x: number; z: number }; hole?: THREE.BufferGeometry; far?: THREE.BufferGeometry }
+interface Baked { body: Partial<Record<Part, THREE.BufferGeometry>>; wheels: { geo: THREE.BufferGeometry; x: number; y: number; z: number; front: boolean }[]; door?: { parts: Partial<Record<Part, THREE.BufferGeometry>>; x: number; z: number }; hole?: THREE.BufferGeometry; far?: THREE.BufferGeometry; decals?: THREE.BufferGeometry; cabin?: THREE.BufferGeometry }
 
 class Soup {
   p: number[] = []; n: number[] = []; c: number[] = []; k: number[] = []; i: number[] = [];
@@ -473,7 +479,7 @@ const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const cache = new Map<string, Promise<Baked>>();
 function farModel(nodes: Map<string, Record<string, Soup>>, b: Baked): THREE.BufferGeometry { … }
 function loadBaked(file: string): Promise<Baked> { … }
-export const preloadVehicles = (brands: VehicleBrand[]) => Promise.allSettled(brands.filter((b) => VEHICLE_SPECS[b].kind !== 'helicopter' && b !== 'ferrari').map((b) => loadBaked(FILE[b] ?? b)));
+export const preloadVehicles = (brands: VehicleBrand[]) => Promise.allSettled(brands.filter((b) => VEHICLE_SPECS[b].kind !== 'helicopter' && b !== 'ferrari' && !OWN[b]).map((b) => loadBaked(fileOf(b))));
 
 export async function loadParkedModels(): Promise<Map<string, { … }>> {
   const { scene } = await loader.loadAsync('/models/vehicles/parked.glb'); scene.updateMatrixWorld(true);
@@ -482,8 +488,9 @@ export async function loadParkedModels(): Promise<Map<string, { … }>> {
   return out;
 }
 
-let shared: { solid: THREE.MeshStandardMaterial; glass: THREE.MeshPhysicalMaterial; beam: THREE.MeshBasicMaterial; cone: THREE.BufferGeometry; plane: THREE.BufferGeometry } | null = null;
+let shared: { solid: THREE.MeshStandardMaterial; glass: THREE.MeshPhysicalMaterial; beam: THREE.MeshBasicMaterial; cone: THREE.BufferGeometry; plane: THREE.BufferGeometry; under: THREE.Texture } | null = null;
 function beamTexture() { … }
+function underCar() { … }
 function sharedKit() { … }
 let insideShared: { glass: THREE.Material; solid: THREE.MeshStandardMaterial; box: THREE.Box3; cab: { value: THREE.Vector4 }; tall: { value: number }; edge: { value: THREE.Vector4 }; inv: { value: THREE.Matrix4 }; paint: (from: THREE.MeshPhysicalMaterial) => THREE.Material } | null = null;
 function insideKit() { … }
@@ -640,6 +647,9 @@ They need Python 3.11+ with `bpy` (Blender as a module), `numpy`, `shapely`, `py
 | People: 89 motion capture clips with fingers | `characters/build_clips.py` (see its header; the armed stance is taken over from the existing `clips.bin`) | `public/models/people/clips.bin` |
 | People: blows, kicks, rolls and getting up from the CMU motion capture database | `characters/build_actions.py` (uses `bvh.py`), then `characters/build_clips.py ... pack` | the `act_*` clips of `public/models/people/clips.bin` |
 | Light copy of a detailed car | `vehicles/lite.mjs in.glb out.glb 0.07` | `public/models/vehicles/ferrari_lite.glb` |
+| Concept GT (body, cabin, door, wheels) from the Khronos Car Concept model | `vehicles/build_concept.py <CarConcept.gltf> <out.glb> [.35]`, then `pack.mjs`; `.35` makes the light copy | `public/models/vehicles/lamborghini.glb`, `lamborghini_lite.glb` |
+| Your own car models | drop `<name>.glb` in, see `public/assets/vehicles/README.md` | `public/assets/vehicles/` |
+| Oujda: washing lines on the balconies | `oujda/laundry.mjs` | `public/world/oujda/laundry.json` |
 | Cars, vans, buses, bikes | `vehicles/build_vehicles.py <out> [names]` | `public/models/vehicles/` |
 
 `n` for `fetch_overture.py`: `b` buildings, `r` road segments, `lu` land use, `l` land, `w` water, `i` infrastructure, `p` places. A second extract in `<work>/ext/` is merged by id (the quarter around the Stade d'Honneur).
@@ -648,7 +658,7 @@ Shop signs and building facades are invented; street layout, street names, build
 
 URL switches: `?autostart=1`, `?quality=software|mini|low|medium|high` (otherwise the choice in the settings panel, otherwise by graphics card, see `src/game/quality.ts`).
 
-Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/action.test.ts src/game/eyes.test.ts src/game/carDynamics.test.ts src/game/ragdoll.test.ts src/game/brawl.test.ts`
+Tests: `npx tsx --test src/game/physics.test.ts src/game/oujda/oujda.test.ts src/game/peopleDetail.test.ts src/game/quality.test.ts src/game/frame.test.ts src/game/vehicleDecals.test.ts src/game/action.test.ts src/game/eyes.test.ts src/game/carDynamics.test.ts src/game/ragdoll.test.ts src/game/brawl.test.ts`
 
 Where the game logic for movement lives: `src/game/carDynamics.ts` (tyres, gearbox, suspension), `src/game/ragdoll.ts` (falling bodies), `src/game/brawl.ts` (fist fights), `src/game/officer.ts` (police on foot), `src/game/peopleRig.ts` (turns all of that into a pose).
 ```
@@ -840,5 +850,5 @@ if __name__ == "__main__":
     for n in sys.argv[4:] or SHEETS: bake(n)
 ```
 ## Not included
-- omitted (budget): 110 files — see `[omitted]` in Structure
-- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (3896 KB), src/game/gameEngine.ts (254 KB)
+- omitted (budget): 121 files — see `[omitted]` in Structure
+- too large: public/draco/draco_decoder.js (702 KB), public/world/oujda/city.json (3896 KB), src/game/gameEngine.ts (253 KB)

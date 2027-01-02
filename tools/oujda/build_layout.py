@@ -1,4 +1,4 @@
-"""Overture/OSM extract -> game layout (metres, +X east, +Z south, Solaris-relative).
+"""Overture/OSM extract -> game layout (metres, +X east, +Z south).
 
 Reads the parquet files written by fetch_overture.py and writes:
   <work>/layout.pkl            geometry used by build_city.py (Blender)
@@ -7,6 +7,7 @@ Reads the parquet files written by fetch_overture.py and writes:
 """
 import sys, json, math, gzip, pickle, random, re, collections
 import pyarrow.parquet as pq, numpy as np, shapely
+sys.path.insert(0, __file__.rsplit("/", 1)[0]); import gardens
 from shapely import affinity
 from shapely.geometry import Polygon, MultiPolygon, LineString, Point, box
 from shapely.ops import unary_union, linemerge
@@ -110,25 +111,8 @@ print("graph", len(keep), "nodes", len(edges), "edges of", len(allroads))
 
 # ------------------------------------------------------------------ areas
 ax0, az0, ax1, az1 = AREA.bounds
-COAST = 640.0
-coast = lambda x: COAST + 16 * math.sin(x / 130) + 9 * math.sin(x / 47 + 1) + max(0, abs(x) - 900) * 0.12
-shore = [(x, coast(x)) for x in np.arange(ax0 - 260, ax1 + 261, 12)]
-FULL = box(ax0 - 260, COAST - 60, ax1 + 260, az1 + 160)            # playable mainland incl. the plain
-land = Polygon(shore + [(ax1 + 260, az1 + 160), (ax0 - 260, az1 + 160)]).buffer(0)
-sand = Polygon(shore + [(x, z + 46 + 10 * math.sin(x / 60)) for x, z in shore[::-1]]).buffer(0)
-# approach road: bridge landing (0, 640) -> plain -> first big northern junction
-def approach():
-    major = {n for e in edges for n in (e["a"], e["b"]) if e["cls"] in ("trunk", "primary", "secondary")}
-    tgt = min(major, key=lambda k: nodes[k][1] * 1.0 + abs(nodes[k][0]) * 0.55)
-    tx, tz = nodes[tgt][:2]; print("approach ->", round(tx), round(tz), {e["name"] for e in edges if tgt in (e["a"], e["b"])})
-    P0, P1, P2, P3 = (0, 640), (0, 640 + (tz - 640) * .55), (tx, tz - (tz - 640) * .45), (tx, tz)
-    b = lambda t: tuple((1-t)**3*P0[i] + 3*(1-t)**2*t*P1[i] + 3*(1-t)*t*t*P2[i] + t**3*P3[i] for i in (0, 1))
-    return tgt, LineString([b(t) for t in np.linspace(0, 1, 40)])
-tgt, appr = approach()
-nodes["bridge"] = (0.0, 640.0); ap = dict(a="bridge", b=tgt, g=appr, cls="trunk", name="Route de Saïdia", ow=False, w=16.0)
-edges.append(ap); allroads.append(ap)
-segs.append(dict(cls="trunk", name="Route de Saïdia", ow=False, g=appr, con=[], link=False))
-road_lines = [(s["g"] if s["name"] == "Route de Saïdia" else s["g"].intersection(AREA), WIDTH[s["cls"]] * (0.72 if s["ow"] and s["cls"] in ("trunk", "primary", "secondary") else 1), s["cls"]) for s in segs]
+FULL = box(ax0 - 260, az0 - 260, ax1 + 260, az1 + 260); land = FULL       # the town and the plain of Angad around it
+road_lines = [(s["g"].intersection(AREA), WIDTH[s["cls"]] * (0.72 if s["ow"] and s["cls"] in ("trunk", "primary", "secondary") else 1), s["cls"]) for s in segs]
 road_poly = unary_union([g.buffer(w / 2, cap_style="round", join_style="round", quad_segs=5) for g, w, c in road_lines if c != "pedestrian" and not g.is_empty])
 road_poly = road_poly.buffer(3.2, quad_segs=4).buffer(-3.2, quad_segs=4).buffer(-1, quad_segs=3).buffer(1, quad_segs=3)      # round junction corners
 road_poly = road_poly.simplify(0.07).intersection(FULL).buffer(0)
@@ -142,7 +126,10 @@ GREEN = {"garden", "grass", "park", "meadow", "playground", "pitch", "cemetery",
 green = unary_union([geom(r).buffer(0) for r in rd("lu") if r["class"] in GREEN and "olygon" in geom(r).geom_type]).intersection(land).difference(road_poly.buffer(2.2)).buffer(-0.3).buffer(0.0)
 green = unary_union([p for p in polys(green.simplify(0.5)) if p.area > 25]).difference(STADE_LOT.buffer(2))
 pitch = unary_union([geom(r).buffer(0) for r in rd("lu") if r["class"] == "pitch" and "olygon" in geom(r).geom_type]).intersection(green)
-fields = FULL.intersection(land).difference(AREA.buffer(6)).difference(road_poly.buffer(1.5)).difference(sand)
+fields = FULL.difference(AREA.buffer(6)).difference(road_poly.buffer(1.5)).difference(green)
+# the railway: every mapped track
+rails = [q.simplify(.15) for r in rd("r") if r["subtype"] == "rail" for q in gardens.lines(geom(r).intersection(FULL)) if q.length > 12]; rail_u = unary_union(rails); ballast = unary_union([q.buffer(2.1, cap_style="flat", quad_segs=2) for q in rails]).buffer(.6).buffer(-.6); shapely.prepare(rail_u)
+print("railway km", round(rail_u.length / 1000, 1))
 basins = [p for r in rd("w") if r["class"] == "basin" for p in polys(geom(r)) if AREA.contains(p)]
 
 # ------------------------------------------------------------------ buildings
@@ -165,6 +152,8 @@ for r in rd("b"):
     nm = name(r)
     for p in polys(geom(r).buffer(0)):
         if not AREA.contains(p) or p.area < 18 or p.intersects(STADE_LOT): continue
+        if nm not in LANDMARK and rail_u.intersects(p): p = max(polys(p.difference(ballast)), key=lambda q: q.area, default=None)
+        if p is None or p.area < 18: continue
         raw.append((p, r, nm))
 marks = [dict(name=nm, poly=p, h=r["height"]) for p, r, nm in raw if nm in LANDMARK]
 mark_u = unary_union([m["poly"].minimum_rotated_rectangle.buffer(5) for m in marks])
@@ -245,33 +234,132 @@ for blk in polys(AREA.buffer(-8).difference(road_poly.buffer(1.9, quad_segs=1)).
             q = shapely.geometry.polygon.orient(q.simplify(.4)); kk = rng.random(); zone = near(*q.centroid.coords[0]); bld.append(dict(p=q, h=4.9 + 3.1 * (1 + (kk > .45) + (kk > .86) - (kk < .12)), zone=zone, name="", mosque=False, cls="house", seed=rng.randrange(1 << 16)))
         v += dep + (0.02 if k % 2 == 0 else 6.2); k += 1
 print("street infill", len(bld) - n1)
+# ---- shape: street corners cut off or rounded, top floors that step back behind a terrace, a skyline that is not ruled
+trs = STRtree([b["p"] for b in bld]); shapely.prepare(road_poly); ncut = nback = 0
+for i, b in enumerate(bld):
+    r_ = random.Random(b["seed"] ^ 77); p = b["p"]
+    if b["mosque"] or len(p.interiors) or p.area < 55 or p.geom_type != "Polygon": continue
+    c = [q[:2] for q in p.exterior.coords][:-1]; n = len(c); out = []; cut = False
+    for k in range(n):
+        A, B, C = c[k - 1], c[k], c[(k + 1) % n]; la, lc = math.dist(A, B), math.dist(B, C)
+        if la > 6 and lc > 6 and p.area > 75 and r_.random() < .8:
+            u, v = ((A[0] - B[0]) / la, (A[1] - B[1]) / la), ((C[0] - B[0]) / lc, (C[1] - B[1]) / lc); q = Point(B[0] - (u[0] + v[0]) * .7, B[1] - (u[1] + v[1]) * .7); rd_ = road_poly.distance(Point(B))
+            if (B[0] - A[0]) * (C[1] - B[1]) - (B[1] - A[1]) * (C[0] - B[0]) > 0 and abs(u[0] * v[0] + u[1] * v[1]) < .42 and .6 < rd_ < 7 and len(trs.query(q.buffer(.9), predicate="intersects")) <= 1 and not p.buffer(.05).contains(q):
+                s_ = min(r_.uniform(1.9, 2.7), la * .3, lc * .3); rnd_ = r_.random() < .38; s_ *= 1.35 if rnd_ else 1; P0, P1 = (B[0] + u[0] * s_, B[1] + u[1] * s_), (B[0] + v[0] * s_, B[1] + v[1] * s_); cut = True; ncut += 1
+                out += [tuple(P0[j] * (1 - t) ** 2 + 2 * B[j] * t * (1 - t) + P1[j] * t * t for j in (0, 1)) for t in ((0, .25, .5, .75, 1) if rnd_ else (0, 1))]; continue
+        out.append(B)
+    if cut:
+        q = Polygon(out)
+        if q.is_valid: b["p"] = p = shapely.geometry.polygon.orient(q)
+    b["h"] += r_.choice((-.3, -.1, 0, .15, .35, .6)) if b["h"] > 6 else 0; fl_ = round((b["h"] - 4.9) / 3.1)
+    if fl_ >= 2 and p.area > 88 and r_.random() < (.30 if b["zone"] == "medina" else .5):
+        c = [q[:2] for q in p.exterior.coords]; d_ = r_.uniform(1.9, 3.1); strips = []
+        for A, B in zip(c, c[1:]):
+            L = math.dist(A, B)
+            if L < 1: continue
+            m_ = Point((A[0] + B[0]) / 2 + (B[1] - A[1]) / L * 2.4, (A[1] + B[1]) / 2 - (B[0] - A[0]) / L * 2.4)
+            if road_poly.distance(m_) < 11 and not len(trs.query(m_, predicate="within")): strips.append(LineString([A, B]).buffer(d_, cap_style="square"))
+        if strips:
+            q = p.difference(unary_union(strips)).buffer(-.3, join_style="mitre").buffer(.3, join_style="mitre").intersection(p); q = max(polys(q), key=lambda a: a.area, default=None)
+            if q is not None and q.area > max(36, .42 * p.area) and not len(q.interiors) and q.minimum_rotated_rectangle.area < q.area * 1.5: b["top"] = shapely.geometry.polygon.orient(q.simplify(.15)); b["h"] -= 3.1; nback += 1
+print("corners cut", ncut, "terraces", nback)
 # vacant plots: bare earth instead of paving
 lots = land.intersection(AREA).difference(unary_union([road_poly.buffer(5), green, STADE_LOT.buffer(3), ped.buffer(4), MEDINA.buffer(10)] + [b["p"].buffer(4) for b in bld] + [m["poly"].buffer(22) for m in marks])).buffer(-5).buffer(4.8)
 lots = unary_union([p.simplify(.5) for p in polys(lots) if p.area > 160]); print("lots ha", round(lots.area / 1e4))
 
-# ------------------------------------------------------------------ props & rails
-btree = STRtree([b["p"] for b in bld]); inb = lambda pt, d=0.6: any(bld[k]["p"].distance(pt) < d for k in btree.query(pt.buffer(d)))
-shapely.prepare(road_poly)
-okp = lambda pt: land.contains(pt) and not road_poly.contains(pt) and not inb(pt) and not mark_u.contains(pt) and not STADE_LOT.contains(pt)
-trees = []
+# ------------------------------------------------------------------ gardens, squares, cemeteries, schools
+btree = STRtree([b["p"] for b in bld]); G = gardens.Plan(); taken, done = [], []
+foot = unary_union([geom(r) for r in rd("r") if r["subtype"] == "road" and r["class"] in ("footway", "path", "pedestrian", "steps") and not any("is_tunnel" in f["values"] for f in (r["road_flags"] or []))])
+def clear(g, d=.9, rd_=2.2):
+    g = g.intersection(FULL).difference(road_poly.buffer(rd_)).difference(ballast.buffer(1)).difference(STADE_LOT.buffer(2)).difference(mark_u); hit = [bld[k]["p"] for k in btree.query(g, predicate="intersects")]
+    if hit: g = g.difference(unary_union(hit).buffer(d, join_style="mitre"))
+    old = [q for q in taken if q.intersects(g)]
+    if old: g = g.difference(unary_union(old).buffer(.05))
+    return [q.simplify(.25) for q in polys(g.buffer(-1.1).buffer(1.1)) if q.area > 25]
+ORDER = ["pitch", "playground", "cemetery", "grave_yard", "garden", "park", "village_green", "recreation_ground", "grass", "meadow", "plaza", "pedestrian", "school", "college"]
+feats = sorted([(ORDER.index(r["class"]), name(r), g) for r, g in lu if r["class"] in ORDER and "olygon" in g.geom_type], key=lambda q: (q[0], q[2].area)); kinds = collections.Counter()
+for o, nm, g in feats:
+    cl = ORDER[o]; g = g.buffer(0)
+    if not FULL.intersects(g): continue
+    if cl in ("school", "college"):
+        for p in clear(g, 0.05, 2.0):
+            if p.area > 500 and gardens.polylabel(p, 1).distance(p.exterior) > 9 and not any(p.intersection(q).area > 30 for q in taken): hit = unary_union([bld[k]["p"] for k in btree.query(p, predicate="intersects")] or [Point(0, 0)]); G.school(p, road_poly, hit); taken.append(p); kinds["school"] += 1
+        continue
+    for p in clear(g, 4 if cl in ("plaza", "pedestrian") else .9, 2.0):
+        A = p.area; R = gardens.polylabel(p, 1).distance(p.exterior)
+        if cl == "pitch": kinds[cl] += 1; taken.append(p); continue
+        if cl in ("plaza", "pedestrian"):
+            if A > 900 and R > 8 and p.centroid.distance(MEDINA) > 0: G.esplanade(p); kinds["esplanade"] += 1; taken.append(p)
+            continue
+        taken.append(p)
+        if cl in ("cemetery", "grave_yard"): G.cemetery(p, road_poly) if A > 300 else G.small(p); kinds["cemetery"] += 1
+        elif cl == "playground" and R > 9: c = gardens.polylabel(p, 1); G.play.append((c.x, c.y, .4)); G.park(p, foot, road_poly, 7, (gardens.FICUS, gardens.ORANGE)); kinds[cl] += 1
+        elif cl == "meadow": G.lawn.append(p); G.scatter(p.buffer(-2), 11, (gardens.OLIVE, gardens.EUCA, gardens.OLIVE)); kinds[cl] += 1
+        elif A < 170 or R < 5: G.small(p); [G.tree(t.x, t.y, gardens.FICUS) for g_ in gardens.polys(p.buffer(-R * .7)) for t, _, _ in G.along(LineString(g_.exterior.coords), 9)] if A > 170 else None; kinds["small"] += 1
+        elif A < 6500 or nm.startswith("Place"): G.square(p, road_poly, "16" not in nm, Point(201, 2086) if "16" in nm else None); kinds["square"] += 1
+        else: G.park(p, foot, road_poly); kinds["park"] += 1
+        done.append((nm, round(A), round(p.centroid.x), round(p.centroid.y)))
+for p in polys(road_poly):                                   # roundabouts and traffic islands
+    for h in p.interiors:
+        q = Polygon(h); A = q.area
+        if not 14 < A < 3200 or 4 * math.pi * A / q.length ** 2 < .78 or len(btree.query(q, predicate="intersects")): continue
+        for r in clear(q.buffer(-.35), .5, .3): G.small(r); taken.append(r); kinds["roundabout"] += 1
+print("gardens", dict(kinds)); print(sorted(done, key=lambda q: -q[1])[:14])
+green = unary_union(G.lawn + [q for q in taken if pitch.intersection(q).area > .5 * q.area]); gpaths = unary_union(G.paths); yards = unary_union(G.yards) if G.yards else Polygon(); allg = unary_union(taken).buffer(.1)
+lots = lots.difference(allg.buffer(.3)); gravel = unary_union([p for p in polys(lots) if p.distance(rail_u) < 1]).intersection(rail_u.buffer(75)); lots = lots.difference(gravel); fields = fields.difference(allg); ballast = ballast.difference(road_poly)
+# workshops on vacant plots beside a street
+garages = []
+for p in sorted(polys(lots), key=lambda q: -q.area):
+    if len(garages) >= 4: break
+    for e in allroads:
+        if e["cls"] not in ("secondary", "tertiary", "residential", "primary") or e["g"].distance(p) > 14: continue
+        for d in np.arange(14, e["g"].length - 14, 6):
+            a, b = e["g"].interpolate(d - .5), e["g"].interpolate(d + .5); tx, tz = b.x - a.x, b.y - a.y; m = math.hypot(tx, tz) or 1; tx, tz = tx / m, tz / m
+            for sd in (1, -1):
+                o = e["w"] / 2 + 13; x, z = a.x - tz * o * sd, a.y + tx * o * sd; yaw = math.atan2(tz * sd, -tx * sd)          # heading that looks at the street
+                r = Polygon([(x + tx * i * 7.5 + tz * j * 6.5, z + tz * i * 7.5 - tx * j * 6.5) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+                if p.buffer(1.5).contains(r) and all(math.dist((x, z), g[:2]) > 700 for g in garages): garages.append((x, z, yaw)); break
+            else: continue
+            break
+        else: continue
+        break
+print("workshops", [(round(g[0]), round(g[1])) for g in garages]); gar_u = unary_union([Point(g[0], g[1]).buffer(15) for g in garages]) if garages else Polygon()
+
+# ------------------------------------------------------------------ props
+inb = lambda pt, d=0.6: any(bld[k]["p"].distance(pt) < d for k in btree.query(pt.buffer(d)))
+shapely.prepare(road_poly); shapely.prepare(allg); railz = rail_u.buffer(3.4); shapely.prepare(railz)
+okp = lambda pt: land.contains(pt) and not road_poly.contains(pt) and not inb(pt) and not mark_u.contains(pt) and not STADE_LOT.contains(pt) and not railz.contains(pt) and not gar_u.contains(pt)
+trees = []                                                   # (point, kind)
 for r in rd("l"):
     g = geom(r)
-    if r["class"] == "tree" and g.geom_type == "Point": trees.append(g)
-    elif r["class"] == "tree_row" and g.geom_type == "LineString": trees += [g.interpolate(d) for d in np.arange(0, g.length, 8)]
-lamps, cars, benches = [], [], []
+    if r["class"] == "tree" and g.geom_type == "Point": trees.append((g, 0))
+    elif r["class"] == "tree_row" and g.geom_type == "LineString": trees += [(g.interpolate(d), 1) for d in np.arange(0, g.length, 8)]
+lamps, cars, poles, ends, benches, pits = [], [], [], [], [], []
+AV, CALM = (gardens.PHOENIX, gardens.FAN, gardens.FICUS, gardens.CUBE), (gardens.ORANGE, gardens.FICUS, gardens.OLIVE, gardens.CUBE, gardens.FICUS)
 for e in allroads:
-    L = e["g"].length; big = e["cls"] in ("trunk", "primary", "secondary")
+    L = e["g"].length; big = e["cls"] in ("trunk", "primary", "secondary"); hsh = sum(map(ord, e["name"] or e["a"])) % 97; med = MEDINA.contains(e["g"].interpolate(.5, normalized=True))
     if L < 26: continue
-    step = 34 if big else 42; off = e["w"] / 2 + 1.0; k = 0
-    for d in np.arange(13, L - 12, step):
+    step = 34 if big else 31; off = e["w"] / 2 + (1.0 if big else .62); k = 0; side = 1 if hsh % 2 else -1; run = None; kind = (AV if big else CALM)[hsh % (4 if big else 5)]
+    for d in np.arange(13, L - 10, step):
         a, b = e["g"].interpolate(d - .5), e["g"].interpolate(d + .5); tx, tz = b.x - a.x, b.y - a.y; m = math.hypot(tx, tz) or 1; tx /= m; tz /= m
-        for sd in ((1, -1) if big and not e["ow"] else ((1,) if (k % 2) else (-1,))):
-            q = Point(a.x - tz * off * sd, a.y + tx * off * sd)
-            if okp(q): lamps.append((q.x, q.y, math.atan2(tz * sd, -tx * sd)))
-            if big or rng.random() < .45:
-                a2 = e["g"].interpolate(min(L - 6, d + step / 2)); t = Point(a2.x - tz * (off + .5) * sd, a2.y + tx * (off + .5) * sd)
-                if okp(t): trees.append(t)
+        for sd in ((1, -1) if big and not e["ow"] else (side,)):
+            q = Point(a.x - tz * off * sd, a.y + tx * off * sd); ok = okp(q) and not allg.contains(q)
+            if ok and not med: lamps.append((q.x, q.y, math.atan2(tz * sd, -tx * sd), 0 if big else 1))
+            if not big and not med:                          # low-voltage line: concrete posts that also carry the lamp
+                if ok:
+                    poles.append([q.x, q.y, math.atan2(tz, tx), -1]); n = len(poles) - 1
+                    if run is None: ends.append((n, id(e)))
+                    elif math.dist(poles[run][:2], poles[n][:2]) < 66: poles[run][3] = n
+                    run = n
+            if big or rng.random() < .6:
+                for f in (.33, .67) if big else (.5,):
+                    a2 = e["g"].interpolate(min(L - 6, d + step * f)); sd2 = sd if big or rng.random() < .5 else -sd; t = Point(a2.x - tz * (e["w"] / 2 + 1.35) * sd2, a2.y + tx * (e["w"] / 2 + 1.35) * sd2)
+                    if okp(t) and not allg.contains(t) and not inb(t, 1.7): trees.append((t, kind)); pits.append((t.x, t.y))
+            if big and k % 2 == 0:
+                a2 = e["g"].interpolate(min(L - 6, d + step * .5)); t = Point(a2.x - tz * (e["w"] / 2 + 1.1) * sd, a2.y + tx * (e["w"] / 2 + 1.1) * sd)
+                if okp(t) and not allg.contains(t) and not inb(t, 1.5): benches.append((t.x, t.y, math.atan2(-tz * sd, tx * sd)))
         k += 1
+    if run is not None: ends.append((run, id(e)))
     # kerb-side parking on calmer streets
     if e["cls"] in ("residential", "tertiary", "unclassified") and L > 40:
         for d in np.arange(16, L - 16, 6.6):
@@ -279,29 +367,53 @@ for e in allroads:
             a, b = e["g"].interpolate(d - .5), e["g"].interpolate(d + .5); tx, tz = b.x - a.x, b.y - a.y; m = math.hypot(tx, tz) or 1; tx /= m; tz /= m
             sd = 1 if e["ow"] or rng.random() < .5 else -1; o = e["w"] / 2 - 1.05
             cars.append((a.x - tz * o * sd, a.y + tx * o * sd, math.atan2(tx * sd, tz * sd)))
-for p in polys(green):
-    if pitch.intersects(p.centroid): continue
-    minx, miny, maxx, maxy = p.bounds
-    for _ in range(int(min(140, p.area / 130))):
-        q = Point(rng.uniform(minx, maxx), rng.uniform(miny, maxy))
-        if p.contains(q): trees.append(q)
+free_ends = [n for n, _ in ends if poles[n][3] < 0]; et_ = STRtree([Point(poles[n][0], poles[n][1]) for n, _ in ends])
+for n in free_ends:                                          # the line goes on across the junction
+    p = Point(poles[n][0], poles[n][1]); c = sorted((int(j) for j in et_.query(p.buffer(46))), key=lambda j: et_.geometries[j].distance(p))
+    for j in c:
+        m = ends[j][0]
+        if m == n or poles[m][3] == n or et_.geometries[j].distance(p) < 6: continue
+        if not len(btree.query(LineString([p, et_.geometries[j]]), predicate="intersects")): poles[n][3] = m; break
+drops = []                                                   # service wires to the houses
+for n, (x, z, yaw, _) in enumerate(poles):
+    p = Point(x, z); c = sorted((int(j) for j in btree.query(p.buffer(15))), key=lambda j: bld[int(j)]["p"].distance(p))[:3]
+    for j in c:
+        q = bld[j]["p"].exterior; t = q.interpolate(q.project(p) + rng.uniform(-2.5, 2.5))
+        if 2 < t.distance(p) < 15 and rng.random() < .75: drops.append((n, t.x, t.y, min(bld[j]["h"] - .6, rng.uniform(4.3, 6.4))))
+print("poles", len(poles), "linked", sum(q[3] >= 0 for q in poles), "service wires", len(drops))
+lanterns = []                                                # bracket lanterns on the walls of the old town
+for g in [g for g, w, c in road_lines if c in ("pedestrian", "living_street", "residential") and not g.is_empty and g.intersects(MEDINA)] + [LineString(c.minimum_rotated_rectangle.centroid.coords[:1] * 2) for c in []]:
+    for ln in gardens.lines(g.intersection(MEDINA.buffer(20))):
+        for i, d in enumerate(np.arange(4, ln.length - 2, 11)):
+            a, b = ln.interpolate(d - .5), ln.interpolate(d + .5); tx, tz = b.x - a.x, b.y - a.y; m = math.hypot(tx, tz) or 1; tx, tz = tx / m, tz / m; sd = 1 if i % 2 else -1; ray = LineString([(a.x, a.y), (a.x - tz * 9 * sd, a.y + tx * 9 * sd)]); hit = [ray.intersection(bld[int(j)]["p"].exterior).distance(Point(a.x, a.y)) for j in btree.query(ray, predicate="intersects")]
+            if hit and min(hit) > 1: h_ = min(hit); lanterns.append((a.x - tz * h_ * sd, a.y + tx * h_ * sd, math.atan2(tz * sd, -tx * sd), 3))
 olive = []
 for gx in np.arange(ax0 - 240, ax1 + 240, 13):
-    for gz in np.arange(COAST + 90, az1 + 150, 13):
+    for gz in np.arange(az0 - 240, az1 + 240, 13):
         if AREA.distance(Point(gx, gz)) > 20 and math.sin(gx / 190) * math.cos(gz / 120) > .15 and rng.random() < .85:
             q = Point(gx + rng.uniform(-2, 2), gz + rng.uniform(-2, 2))
-            if (gz < 1000 or rng.random() < .5) and land.contains(q) and road_poly.distance(q) > 7: olive.append((q.x, q.y, 2, rng.uniform(.8, 1.3)))
+            if rng.random() < .8 and land.contains(q) and road_poly.distance(q) > 7 and not allg.contains(q) and not railz.contains(q): olive.append((q.x, q.y, 2, rng.uniform(.8, 1.3)))
+for z0 in np.arange(az0 - 200, az1 + 200, 310):              # windbreaks between the fields
+    for x in np.arange(ax0 - 250, ax1 + 250, 4.5):
+        q = Point(x, z0 + 5 * math.sin(x / 60))
+        if AREA.distance(q) > 30 and math.sin(x / 130 + z0) > .2 and FULL.contains(q) and not allg.contains(q) and not railz.contains(q) and road_poly.distance(q) > 6: olive.append((q.x, q.y, 3, rng.uniform(.9, 1.25)))
 for p in polys(lots):
     minx, miny, maxx, maxy = p.bounds
-    for _ in range(int(min(60, p.area / 420))):
+    for _ in range(int(min(90, p.area / 300))):
         q = Point(rng.uniform(minx, maxx), rng.uniform(miny, maxy))
-        if p.contains(q): trees.append(q)
+        if p.contains(q): trees.append((q, rng.choice((gardens.OLIVE, gardens.EUCA, gardens.PINE, gardens.OLIVE))))
 grid, tt = set(), []
-for t in trees:
-    k = (int(t.x // 3.5), int(t.y // 3.5))
+for x, z, kind, k_ in G.trees:
+    k = (int(x // 2.4), int(z // 2.4)); q = Point(x, z)
+    if k in grid or road_poly.contains(q) or inb(q, .8): continue
+    grid.add(k); tt.append((x, z, kind, k_))
+ngard = len(tt)
+for t, kind in trees:
+    k = (int(t.x // 2.4), int(t.y // 2.4))
     if k in grid or not okp(t): continue
-    grid.add(k); z = near(t.x, t.y)
-    tt.append((t.x, t.y, 1 if rng.random() < .55 else 0, rng.uniform(.8, 1.25)))
+    grid.add(k); tt.append((t.x, t.y, kind, rng.uniform(.82, 1.2)))
+lamps += lanterns; glamps = [(x, z, h, 2) for x, z, h in G.lamps if not road_poly.contains(Point(x, z)) and not inb(Point(x, z))]; benches += [q for q in G.benches if not inb(Point(q[0], q[1]), 1.0) and not road_poly.contains(Point(q[0], q[1]))]; pits += [q for q in G.pits if not inb(Point(q), .8) and not road_poly.contains(Point(q))]
+print("garden trees", ngard, "benches", len(benches), "garden lamps", len(glamps), "lanterns", len(lanterns), "hedge m", round(sum(h[0].length for h in G.hedges)), "beds", len(G.beds), "graves", len(G.graves), "fountains", len(G.fountains))
 tt += olive
 cgrid, cc = set(), []
 for c in cars:
@@ -313,11 +425,25 @@ for r in rd("i"):
     if r["class"] == "traffic_signals":
         g = geom(r)
         if AREA.contains(g): sig.append((g.x, g.y))
+# trains: a passenger train at the platforms, goods wagons in the yard
+trains = []
+def rake(ln, kinds_, start):
+    d = start
+    for kd, l in kinds_:
+        if d + l > ln.length: break
+        p, q, c = ln.interpolate(d + 2), ln.interpolate(d + l - 2), ln.interpolate(d + l / 2); trains.append((c.x, c.y, math.atan2(q.x - p.x, q.y - p.y), kd)); d += l + .9
+yard = sorted([q for q in rails if q.length > 150 and -760 < q.centroid.x < -560 and 1600 < q.centroid.y < 2400], key=lambda q: q.centroid.distance(Point(-640, 2230)))
+used_ = []
+for q in yard:
+    if any(q.distance(u) < 3.6 and q.hausdorff_distance(u) < 400 and q.centroid.distance(u) < 4.2 for u in used_) or len(used_) >= 7: continue
+    used_.append(q); rake(q, [(0, 19)] + [(1, 24)] * 5 if len(used_) < 3 else [(2 + (len(used_) + i) % 2, 14) for i in range(8)], 20 + rng.random() * 20)
+print("trains", len(trains))
 tram = []
 stops = [(geom(r).centroid.x, geom(r).centroid.y) for r in rd("i") if r["class"] == "bus_stop" and okp(geom(r).centroid)]
 print("trees", len(tt), "lamps", len(lamps), "parked", len(cc), "signals", len(sig), "tram", [round(t.length) for t in tram], "stops", len(stops))
 
-pickle.dump(dict(area=AREA.bounds, land=land, road=road_poly, green=green, pitch=pitch, stade=STADE, basins=basins, bld=bld, marks=marks, edges=allroads, trees=tt, lamps=lamps, tram=tram, stops=stops, places=places, sand=sand, fields=fields, lots=lots, full=FULL.bounds, walls=WALLS, medina=MEDINA, signals=sig,
+G.play = [q for q in G.play if all(math.dist(q[:2], f[:2]) > 11 for f in G.fountains)]
+pickle.dump(dict(area=AREA.bounds, land=land, road=road_poly, green=green, pitch=pitch, stade=STADE, basins=basins, bld=bld, marks=marks, edges=allroads, trees=tt, lamps=lamps, tram=tram, stops=stops, places=places, fields=fields, gravel=gravel, yards=yards, gpaths=gpaths, beds=G.beds, hedges=G.hedges, gwalls=G.walls, fountains=G.fountains, benches=benches, glamps=glamps, play=G.play, graves=G.graves, pits=pits, kiosks=G.kiosks, courts=G.courts, poles=poles, rails=rails, ballast=ballast, trains=trains, garages=garages, allg=allg, lots=lots, full=FULL.bounds, walls=WALLS, medina=MEDINA, signals=sig,
   cross=[(geom(r).x, geom(r).y) for r in rd("i") if r["class"] == "crossing" and geom(r).geom_type == "Point" and AREA.contains(geom(r))],
   ped=[(g, w) for g, w, c in road_lines if c == "pedestrian" and not g.is_empty]), open(f"{WORK}/layout.pkl", "wb"))
 
@@ -335,10 +461,11 @@ city = dict(bounds=[R1(v) for v in FULL.bounds], classes=CL, speed=[SPEED[c] for
   buildings=[[R1(b["h"])] + [R1(v) for c in list(b["p"].exterior.coords)[:-1] for v in c[:2]] for b in bld],
   landmarks=[[m["name"], R1(m["poly"].centroid.x), R1(m["poly"].centroid.y)] for m in marks],
   places=[[n, s, R1(x), R1(z)] for n, s, x, z in places], parked=[[R1(x), R1(z), round(h, 2)] for x, z, h in cc],
-  trees=[[R1(t[0]), R1(t[1]), t[2], round(t[3], 2)] for t in tt], lamps=[[R1(x), R1(z), round(h, 2)] for x, z, h in lamps], stops=[[R1(x), R1(z)] for x, z in stops],
+  trees=[[R1(t[0]), R1(t[1]), t[2], round(t[3], 2)] for t in tt], lamps=[[R1(x), R1(z), round(h, 2), k] for x, z, h, k in lamps + glamps], benches=[[R1(x), R1(z), round(h, 2)] for x, z, h in benches], poles=[[R1(x), R1(z), round(h, 2), n] for x, z, h, n in poles], drops=[[n, R1(x), R1(y), R1(z)] for n, x, z, y in drops],
+  graves=[[R1(x), R1(z), round(h, 2)] for x, z, h in G.graves], play=[[R1(x), R1(z), h] for x, z, h in G.play], kiosks=[[R1(x), R1(z), round(h, 2)] for x, z, h in G.kiosks], trains=[[R1(x), R1(z), round(h, 3), k] for x, z, h, k in trains], garages=[[R1(x), R1(z), round(h, 2)] for x, z, h in garages], stops=[[R1(x), R1(z)] for x, z in stops],
   attribution="© OpenStreetMap contributors, Overture Maps Foundation (ODbL)")
 json.dump(city, open(f"{OUT}/city.json", "w"), separators=(",", ":"), ensure_ascii=False)
-# 0 water 1 road 2 pavement 3 field/bare ground 4 sand 5 lawn
+# 0 outside 1 road 2 pavement 3 field/bare ground 5 lawn
 from PIL import Image, ImageDraw
 x0, z0, x1, z1 = [int(math.floor(v)) for v in FULL.bounds]; w, h = x1 - x0, z1 - z0
 img = Image.new("L", (w, h), 0); d = ImageDraw.Draw(img)
@@ -347,7 +474,11 @@ def fill(g, v, hole):
         d.polygon([(x - x0, z - z0) for x, z, *_ in p.exterior.coords], fill=v)
     for p in polys(g):
         for r in p.interiors: d.polygon([(x - x0, z - z0) for x, z, *_ in r.coords], fill=hole)
-fill(land, 2, 0); fill(fields, 3, 2); fill(sand, 4, 2); fill(lots, 3, 2); fill(green, 5, 2); fill(STADE_LOT, 2, 2); fill(STADE_PITCH, 5, 2)
+fill(land, 2, 0)
+def over(g, v):                                              # only the polygon itself, holes keep what they had
+    global d, img
+    m = Image.new("L", (w, h), 0); keep_ = d; d = ImageDraw.Draw(m); fill(g, 255, 0); d = keep_; img.paste(v, (0, 0), m); d = ImageDraw.Draw(img)
+for g, v in ((fields, 3), (lots, 3), (gravel, 3), (ballast, 3), (green, 5), (gpaths, 2), (unary_union([q for q, _ in G.beds]), 3), (STADE_LOT, 2), (STADE_PITCH, 5)): over(g, v)
 rm = Image.new("L", (w, h), 0); dm = d; d = ImageDraw.Draw(rm); fill(road_poly, 1, 0); d = dm
 a = np.array(img); a[np.array(rm) == 1] = 1
 hdr = np.array([x0, z0, w, h], dtype="<i4").tobytes()

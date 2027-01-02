@@ -1,5 +1,5 @@
 import { memo, PointerEvent as ReactPointerEvent, ReactNode, useCallback, useEffect, useRef } from 'react';
-import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RefreshCw, RotateCcw, ShieldHalf, Target, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, Camera, ChevronsUp, Crosshair, DoorOpen, Footprints, Megaphone, Radio, RefreshCw, RotateCcw, ShieldHalf, ShoppingBag, Target, Zap } from 'lucide-react';
 
 export type TouchAction = 'enter' | 'attack' | 'jump_drift' | 'sprint_nitro' | 'crouch' | 'roll' | 'horn' | 'customs' | 'aim' | 'cover' | 'reload';
 
@@ -9,7 +9,8 @@ interface TouchControlsProps {
   crouching: boolean;
   police: boolean;
   /** something to get into is close by */
-  canEnter: boolean;
+  /** what the yellow button does here; null = nothing to enter, open or buy */
+  enter: string | null;
   /** a wall or car to hide behind is close by, or the player is behind one already */
   cover: 'none' | 'near' | 'in';
   aiming: boolean;
@@ -25,7 +26,7 @@ const HELD: TouchAction[] = ['attack', 'aim', 'jump_drift', 'sprint_nitro'];
 
 /** Left thumb: a stick that appears where it lands. Right thumb: turns the camera anywhere on the free screen, or presses buttons.
  *  Every finger is followed by its own pointer id, so moving, looking and shooting work together. */
-export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, canEnter, cover, aiming, lowAmmo, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) {
+export const TouchControls = memo(function TouchControls({ mode, armed, crouching, police, enter, cover, aiming, lowAmmo, onMove, onLook, onAction, onCamera, onRadio }: TouchControlsProps) {
   const ring = useRef<HTMLDivElement>(null), knob = useRef<HTMLDivElement>(null);
   const stick = useRef({ id: -1, x0: 0, y0: 0, x: 0, y: 0, sprint: false });
   const look = useRef({ id: -1, x: 0, y: 0 });
@@ -97,7 +98,7 @@ export const TouchControls = memo(function TouchControls({ mode, armed, crouchin
           <Pad name="Sneak" size={0.95} right={2.9} bottom={1.1} on={crouching} onHold={tap(() => onAction('crouch'))} icon={<Footprints />} />
           {cover !== 'none' && <Pad name={cover === 'in' ? 'Leave' : 'Cover'} size={1.1} right={1.5} bottom={2.5} tone="blue" on={cover === 'in'} onHold={tap(() => onAction('cover'))} icon={<ShieldHalf />} />}
           {lowAmmo && <Pad name="Reload" size={0.9} right={2.85} bottom={2.2} onHold={tap(() => onAction('reload'))} icon={<RefreshCw />} />}
-          {canEnter && <Pad name="Get in" size={1.2} right={0.1} bottom={2.0} tone="amber" onHold={tap(() => onAction('enter'))} icon={<DoorOpen />} />}
+          {enter && <Pad name={enter} size={1.2} right={0.1} bottom={2.0} tone="amber" onHold={tap(() => onAction('enter'))} icon={enter === 'Buy' ? <ShoppingBag /> : <DoorOpen />} />}
         </>
       )}
       {mode === 'car' && (

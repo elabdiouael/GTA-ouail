@@ -189,7 +189,7 @@ function sharedKit() {
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vSurf;').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;');
   };
   solid.customProgramCacheKey = () => 'vehicle_solid_v1';
-  const glass = new THREE.MeshPhysicalMaterial({ color: 0x0c1218, metalness: 0.1, roughness: 0.04, transparent: true, opacity: 0.66, clearcoat: 1, envMapIntensity: 1.6, side: THREE.DoubleSide, name: 'vehicle_glass' });
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0x0c1218, metalness: 0.1, roughness: 0.04, transparent: true, opacity: 0.66, clearcoat: 1, envMapIntensity: 1.6, side: THREE.DoubleSide, forceSinglePass: true, name: 'vehicle_glass' });
   const beam = new THREE.MeshBasicMaterial({ color: 0xfff3d6, transparent: true, opacity: 0.05, depthWrite: false, blending: THREE.AdditiveBlending, map: beamTexture(), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   const cone = new THREE.PlaneGeometry(5.6, 15); cone.rotateX(-Math.PI / 2); cone.rotateY(Math.PI); cone.translate(0, 0, 7.6);
   return (shared = { solid, glass, beam, cone, plane: new THREE.PlaneGeometry(1, 1) });
@@ -220,7 +220,7 @@ function insideKit() {
       .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nif (lined) { material.clearcoat = 0.0; material.specularColor *= 0.08; }');
   };
   lining.customProgramCacheKey = () => 'vehicle_inside_v9';
-  const glass = new THREE.MeshPhysicalMaterial({ color: 0x9fb2b8, roughness: 0.03, transparent: true, opacity: 0.07, envMapIntensity: 0.6, side: THREE.DoubleSide, depthWrite: false, name: 'vehicle_glass_inside' });
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0x9fb2b8, roughness: 0.03, transparent: true, opacity: 0.07, envMapIntensity: 0.6, side: THREE.DoubleSide, depthWrite: false, forceSinglePass: true, name: 'vehicle_glass_inside' });
   return (insideShared = { glass, solid, box, cab, tall, edge, inv, paint: (f) => { lining.color.copy(f.color); lining.metalness = f.metalness; lining.roughness = f.roughness; lining.ior = f.ior; lining.clearcoat = f.clearcoat; lining.clearcoatRoughness = f.clearcoatRoughness; lining.envMapIntensity = f.envMapIntensity; return lining; } });
 }
 /** Side edge of the windscreen in a car: (low y, z, high y, z), all zero if there is none. */

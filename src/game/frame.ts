@@ -16,6 +16,13 @@ export function updateVisibleMatrices(o: THREE.Object3D, force = false) {
   const c = o.children; for (let i = 0, n = c.length; i < n; i++) updateVisibleMatrices(c[i], force);
 }
 
+const depths: THREE.MeshDepthMaterial[] = [];
+/** Shadows are drawn with one material for everything; changing between single, instanced, tinted and boned meshes rebuilds its settings each time. One for each kind avoids that. */
+export function ownDepth(o: THREE.Mesh) {
+  const mat = o.material as THREE.Material, i = o as THREE.InstancedMesh, k = i.isInstancedMesh ? (i.instanceColor ? 1 : 2) : (o as THREE.SkinnedMesh).isSkinnedMesh ? 3 : 0;
+  if (k && o.castShadow && !o.customDepthMaterial && !Array.isArray(mat) && !(mat.alphaTest > 0)) o.customDepthMaterial = depths[k] ??= new THREE.MeshDepthMaterial();
+}
+
 /** The matrix of a part that never moves inside its parent is worked out once. */
 export function freeze(o: THREE.Object3D) { o.traverse((c) => { c.updateMatrix(); c.matrixAutoUpdate = false; }); }
 

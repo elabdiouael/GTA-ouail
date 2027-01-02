@@ -9,8 +9,8 @@ import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import {
-  CustomsGarageSpec,
   GameState,
+  GarageSpec,
   GraphicsSettings,
   HudSnapshot,
   LocomotionState,
@@ -26,25 +26,20 @@ import {
   REALISTIC_GRAPHICS_DEFAULTS,
   applySceneRealismPass,
   applyShadowQuality,
-  disposeRealismMaps,
   syncRealismGraphicsState,
 } from './realismPipeline';
 import {
-  CUSTOMS_GARAGES,
   DELIVERABLE_VEHICLES,
-  DISTRICTS,
   MISSIONS,
   OUJDA_SPAWN,
-  PLAYER_SPAWN,
-  STUNT_RAMPS,
-  WATER_LEVEL,
-  generateWorldLayout,
+  garages,
   getDistrictAt,
   groundHeightAt,
 } from './worldData';
 import {
   WantedState,
   addWantedHeat,
+  dropWantedStar,
   computeCarjackOutcome,
   computeHumanoidPose,
   computePolicePursuitSteering,
@@ -65,14 +60,15 @@ import { Activity, CoverStance, Eyes, HumanoidMotionContext, HumanoidRig, create
 import { QUALITY, Quality, detectQuality } from './quality';
 import { VEHICLE_SPECS, VehicleRig, createVehicleRig, preloadVehicles, setHeadlightBeams, setVehicleQuality } from './vehicleModels';
 import { RoadGraph, Route } from './oujda/roadGraph';
-import { loadOujdaWorld, onBridge, oujda, setOujda } from './oujda/oujdaWorld';
+import { loadOujdaWorld, oujda, setOujda } from './oujda/oujdaWorld';
+import { NEWS, TRADE } from './oujda/trade';
 import { OujdaCity } from './oujda/oujdaCity';
-import { SolarisRoads, Track, addSolarisRoads, advanceTrack, cornerSpeed, pickNext, trackAt, trackPoint, turnAngle } from './cityLife';
+import { Track, advanceTrack, cornerSpeed, pickNext, trackAt, trackPoint, turnAngle } from './cityLife';
 import { GpsNavigator } from './gps';
 import { RouteGuide } from './routeGuide';
 import { ParkedCar, ParkedCars } from './parkedCars';
 import { clearFraction, collideCar, collideWorld, limitX, limitZ } from './worldCollision';
-import { buildOpenWorld } from './worldBuilder';
+import { buildSky } from './sky';
 import { SoundEngine } from './audio';
 
 interface VehicleEntity {
@@ -183,6 +179,8 @@ interface PedEntity {
   stayTimer: number;
   stuckTime: number;
   handsUpTimer: number;
+  /** somebody who keeps a shop or sits at home */
+  post?: { id: number; x: number; z: number; heading: number; sit: boolean } | null;
   cowerTimer: number;
   baseActivity: Activity;
 }
@@ -212,7 +210,7 @@ interface PickupEntity {
   life: number;
 }
 
-const STORAGE_KEY = 'gta7_solaris_save_v1';
+const STORAGE_KEY = 'gta7_oujda_save_v1', OLD_STORAGE_KEY = 'gta7_solaris_save_v1';
 
 const CUSTOMS_RESPRAY_PALETTE = [
   0xff5a00,
@@ -283,13 +281,13 @@ export class Gta7GameEngine {
   private motionBlurPass: ShaderPass | null = null;
 
   private playerRig: HumanoidRig;
-  private px = PLAYER_SPAWN.x;
+  private px = OUJDA_SPAWN.x;
   private py = 0;
-  private pz = PLAYER_SPAWN.z;
+  private pz = OUJDA_SPAWN.z;
   private pvx = 0;
   private pvy = 0;
   private pvz = 0;
-  private pHeading = PLAYER_SPAWN.heading;
+  private pHeading = 0;
   private pGrounded = true;
   private pCrouching = false;
   private pLocomotion: LocomotionState = 'idle';
@@ -335,7 +333,7 @@ export class Gta7GameEngine {
   private stuntStartX = 0;
   private stuntStartZ = 0;
 
-  private camYaw = PLAYER_SPAWN.heading;
+  private camYaw = 0;
   private camPitch = 0.1;
   private camPos = new THREE.Vector3(0, 12, 42);
   private camLook = new THREE.Vector3(0, 2, 0);
@@ -353,13 +351,11 @@ export class Gta7GameEngine {
   private hitFeedbackTimer = 0;
   private hitSeq = 0;
 
-  private layout = generateWorldLayout();
-  private world: ReturnType<typeof buildOpenWorld>;
+  private world: ReturnType<typeof buildSky>;
   private textures: ReturnType<typeof createProceduralTextures>;
   private vehicles: VehicleEntity[] = [];
   private peds: PedEntity[] = [];
   private roads = new RoadGraph();
-  private solarisRoads: SolarisRoads = addSolarisRoads(this.roads);
   private city: OujdaCity | null = null;
   private parked: ParkedCars | null = null;
   private cityProgress = 0;
@@ -484,11 +480,10 @@ export class Gta7GameEngine {
     this.camera = new THREE.PerspectiveCamera(60, w / h, 0.3, 2400);
 
     this.textures = createProceduralTextures(this.renderer);
-    this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl || this.quality.tier === 'low' || this.quality.tier === 'mini'); this.hangSky();
-    this.world.applyGraphicsSettings(this.graphics);
-    applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.quality);
+    this.world = buildSky(this.scene, this.isSoftwareGl); this.hangSky();
+    applySceneRealismPass(this.scene, this.world.sunLight, this.quality);
     this.sunOffset.copy(this.world.sunLight.position).setLength(240);
-    this.scene.add(this.world.waterMesh, this.guide.mesh);
+    this.scene.add(this.guide.mesh);
 
     if (this.quality.post) {
       this.composer = new EffectComposer(this.renderer);
@@ -516,7 +511,7 @@ export class Gta7GameEngine {
       this.composer.addPass(new SMAAPass());
     }
 
-    syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
+    syncRealismGraphicsState(this.renderer, this.graphics, this.bloomPass, this.bokehPass);
 
     this.playerRig = createHumanoidRig(
       { isProtagonist: true },
@@ -635,14 +630,14 @@ export class Gta7GameEngine {
     setHeadlightBeams(0);
     void this.loadCity();
     this.managePopulation(0, true);
-    if (autostart) this.startGame(new URLSearchParams(window.location.search).get('city') === 'solaris' ? 'solaris' : 'oujda');
+    if (autostart) this.startGame();
     else this.emitHud();
 
     this.lastTime = performance.now();
     this.tick();
   }
 
-  /** Streams Oujda in behind the title screen and joins its streets to Solaris over the bridge. */
+  /** Streams the city in behind the title screen. */
   private async loadCity() {
     const report = (f: number) => { this.cityProgress = f; if (this.gameState === 'title') this.emitHud(); };
     try {
@@ -651,22 +646,18 @@ export class Gta7GameEngine {
       const city = await OujdaCity.load(world, this.renderer, this.quality, (f) => report(0.2 + 0.65 * f));
       const parked = await ParkedCars.load(world, city, this.quality.parked); report(0.92);
       if (this.disposed) { city.dispose(); return; }
-      const roads = addSolarisRoads(world.graph);
-      world.graph.addEdge(roads.south, world.bridgeNode, [0, 288], { width: 14, speed: 17, name: 'Route de Saïdia', big: true });
-      for (const t of [...this.vehicles, ...this.peds].map((q) => q.track)) if (t) { t.d += roads.firstEdge * 2; if (t.next >= 0) t.next += roads.firstEdge * 2; }
-      this.roads = world.graph; this.solarisRoads = roads; this.city = city; this.parked = parked;
+      this.roads = world.graph; this.city = city; this.parked = parked;
       setOujda(world);
-      for (const m of MISSIONS) for (const c of m.checkpoints) { const n = c.z > 600 ? world.graph.nearest(c.x, c.z, 300) : null; if (n) { c.x = n.x; c.z = n.z; } }
+      for (const m of MISSIONS) for (const c of m.checkpoints) { const n = c.y > 0 ? null : world.graph.nearest(c.x, c.z, 300); if (n) { c.x = n.x; c.z = n.z; } }
       this.showroom();
       this.setTimeOfDay(this.timeOfDay);
       this.scene.add(city.group);
       if (this.gameState === 'title') { this.px = OUJDA_SPAWN.x; this.pz = OUJDA_SPAWN.z; this.py = groundHeightAt(this.px, this.pz); this.managePopulation(0, true); await this.warmUp(); if (this.disposed) return; }
       report(1);
-      if (this.startWhenReady) this.startGame('oujda');
+      if (this.startWhenReady) this.startGame();
     } catch (e) {
       console.warn('Oujda could not be loaded', e);
-      report(-1);
-      if (this.startWhenReady) this.startGame('solaris');
+      this.startWhenReady = false; report(-1); this.emitHud();
     }
   }
 
@@ -724,7 +715,7 @@ export class Gta7GameEngine {
 
   private loadSavedProgress() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(OLD_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (typeof parsed.cash === 'number' && Number.isFinite(parsed.cash)) {
@@ -853,12 +844,15 @@ export class Gta7GameEngine {
   }
 
   private spawnVehicles() {
-    const roles: Array<'pursuer' | 'flanker' | 'interceptor'> = ['pursuer', 'flanker', 'interceptor'];
-    this.layout.vehicles.forEach((l, i) => {
-      const v = this.addVehicle({ id: l.id, brand: l.brand, x: l.x, z: l.z, heading: l.heading, color: l.colorHex, name: l.name, maxSpeed: l.maxSpeed, accel: l.accel, handling: l.handling });
-      if (v.isPolice) { this.populatePoliceOccupants(v); v.policeRole = v.isSwat ? 'interceptor' : roles[i % 3]; v.pooled = v.id === 'police_patrol_1' || v.id === 'police_patrol_2'; }
+    const roles = ['pursuer', 'flanker', 'interceptor'] as const;
+    // two patrols drive around as part of the traffic, the others come when there is trouble
+    for (let i = 0; i < 6; i++) {
+      const swat = i > 3, v = this.addVehicle(swat
+        ? { id: `police_swat_${i - 3}`, brand: 'swat_suv', name: 'SWAT Tactical G-Unit', color: 0x111620, maxSpeed: 58, accel: 26, handling: 2.7, x: 60 + i * 9, z: -600, heading: 0 }
+        : { id: `police_patrol_${i + 1}`, brand: 'charger_police', name: 'Dodge Charger Police', color: 0x0f172a, maxSpeed: 62, accel: 28, handling: 2.85, x: 60 + i * 9, z: -600, heading: 0 });
+      this.populatePoliceOccupants(v); v.policeRole = swat ? 'interceptor' : roles[i % 3]; v.pooled = i < 2;
       this.vehicles.push(v);
-    });
+    }
     // everyday traffic: a pool of very different vehicles that is recycled around the player
     const mix: VehicleBrand[] = ['petit_taxi', 'hatch', 's600', 'scooter', 'grand_taxi', 'petit_taxi', 'van', 'hatch', 'g63', 'sedan', 'bus', 'petit_taxi', 'triporteur', 'hatch', 'pickup', 'grand_taxi', 'sedan', 'minibus', 'petit_taxi', 'scooter', 'truck', 'hatch', 'grand_taxi', 'petit_taxi', 'phantom', 'porsche', 'scooter', 'van', 'hatch', 'g63', 'triporteur', 'petit_taxi'];
     mix.slice(0, this.quality.traffic).forEach((brand, i) => {
@@ -868,7 +862,7 @@ export class Gta7GameEngine {
   }
 
   private spawnPoliceHelicopter() {
-    const v = this.addVehicle({ id: 'scpd_air_one', name: 'SC-PD Air One Chopper', brand: 'police_heli', x: 0, z: -500, heading: 0, shadow: false });
+    const v = this.addVehicle({ id: 'scpd_air_one', name: 'Police Air One', brand: 'police_heli', x: 0, z: -500, heading: 0, shadow: false });
     v.y = 260; v.rotorRpm = 1; v.isPolice = true; v.hasDriver = true; v.occupantsInCar = 2; v.crashCooldown = 1.5; v.grounded = false;
     v.rig.root.visible = false;
     this.policeHeli = v;
@@ -897,12 +891,12 @@ export class Gta7GameEngine {
     for (let i = 0; i < 3; i++) { const rig = this.createLawOfficerRig(false, i); rig.setWeapon('pistol'); this.addPed(rig, `officer_${i}`, 0, -700, 0, { police: true }); }
   }
 
-  /** 'oujda' waits for the city when it is still downloading. */
-  public startGame(where: 'oujda' | 'solaris' = 'oujda') {
+  /** Waits for the city when it is still downloading; tries again when that failed. */
+  public startGame() {
     this.sound.unlock();
-    if (where === 'oujda' && !oujda) {
-      if (this.cityProgress >= 0) { this.startWhenReady = true; this.emitHud(); return; }
-      where = 'solaris';
+    if (!oujda || !this.city) {
+      if (this.cityProgress < 0) { this.cityProgress = 0; void this.loadCity(); }
+      this.startWhenReady = true; this.emitHud(); return;
     }
     this.startWhenReady = false;
     this.gameState = 'playing';
@@ -913,10 +907,9 @@ export class Gta7GameEngine {
     this.keys.clear();
     this.justPressed.clear();
     this.mouseDown = false;
-    if (where === 'oujda') this.placePlayer(OUJDA_SPAWN.x, OUJDA_SPAWN.z);
-    else this.placePlayer(PLAYER_SPAWN.x, PLAYER_SPAWN.z, PLAYER_SPAWN.heading);
-    this.startMissionByIndex(where === 'oujda' ? MISSIONS.findIndex((m) => m.id === 'oujda_rallye') : 0);
-    this.showBanner(where === 'oujda' ? 'OUJDA' : 'SOLARIS BAY', this.touch ? (where === 'oujda' ? 'Place du 16 Août · Tap the map for GPS' : 'Tap the map for GPS') : where === 'oujda' ? 'Place du 16 Août · WASD Move · [E] Drive · Click the radar for GPS' : 'WASD Move · [Ctrl] Crouch · [C] Slide/Roll · [E] Drive', 'gold', 3.8);
+    this.placePlayer(OUJDA_SPAWN.x, OUJDA_SPAWN.z);
+    this.startMissionByIndex(0);
+    this.showBanner('OUJDA', this.touch ? 'Place du 16 Août · Tap the map for GPS' : 'Place du 16 Août · WASD Move · [E] Drive · Click the radar for GPS', 'gold', 3.8);
     this.emitHud();
   }
 
@@ -986,8 +979,8 @@ export class Gta7GameEngine {
     }
     this.playerSirenActive = false;
     this.pCrouching = false;
-    const hospital = oujda && this.pz > 600 ? oujda.places.find((p) => p.name.startsWith(busted ? 'Place du 16' : 'Hôpital')) : null;
-    if (hospital) this.placePlayer(hospital.x, hospital.z); else this.placePlayer(PLAYER_SPAWN.x, PLAYER_SPAWN.z, PLAYER_SPAWN.heading);
+    const back = oujda?.places.find((p) => p.name.startsWith(busted ? 'Place du 16' : 'Hôpital')) ?? OUJDA_SPAWN;
+    this.placePlayer(back.x, back.z);
     this.pHealth = 100;
     this.pArmor = busted ? 50 : 100;
     this.pStamina = 100;
@@ -1001,9 +994,9 @@ export class Gta7GameEngine {
     this.keys.clear();
     this.snapGameplayCamera();
     if (busted) {
-      this.showBanner('BUSTED · RELEASED ON BAIL', '-$1,000 SC-PD Precinct Bail Fee', 'red', 3.4);
+      this.showBanner('BUSTED · RELEASED ON BAIL', '-1,000 DH Bail Fee · Préfecture de Police', 'red', 3.4);
     } else {
-      this.showBanner(hospital ? 'HÔPITAL EL FARABI' : 'SOLARIS MEDICAL', 'Respawned · Full Health & Armor Restored', 'cyan', 3.0);
+      this.showBanner('HÔPITAL EL FARABI', 'Respawned · Full Health & Armor Restored', 'cyan', 3.0);
     }
     this.emitHud();
   }
@@ -1013,7 +1006,7 @@ export class Gta7GameEngine {
     if (!spec) return false;
     if (this.pCash < spec.price) {
       this.resumeGame();
-      this.showBanner('INSUFFICIENT FUNDS', `Need $${spec.price.toLocaleString()} for ${spec.name}`, 'red', 2.6);
+      this.showBanner('INSUFFICIENT FUNDS', `Need ${spec.price.toLocaleString()} DH for ${spec.name}`, 'red', 2.6);
       return false;
     }
 
@@ -1024,13 +1017,13 @@ export class Gta7GameEngine {
     const baseZ = this.activeVehicle ? this.activeVehicle.z : this.pz;
     const baseH = this.activeVehicle ? this.activeVehicle.heading : this.pHeading;
 
-    const clean = this.hitWorld(limitX(baseX + Math.sin(baseH) * 8.5, baseZ), limitZ(baseZ + Math.cos(baseH) * 8.5), 2.4);
+    const clean = this.hitWorld(limitX(baseX + Math.sin(baseH) * 8.5), limitZ(baseZ + Math.cos(baseH) * 8.5), 2.4);
     const newV = this.addVehicle({ id: `delivered_${Date.now()}`, brand: spec.brand, name: spec.name, color: spec.colorHex, x: clean.x, z: clean.z, heading: baseH, maxSpeed: spec.maxSpeed, accel: spec.accel, handling: spec.handling });
     this.vehicles.push(newV);
 
     this.resumeGame();
     this.sound.playChime('mission');
-    this.showBanner('SOLARIS MECHANIC DELIVERY', `${spec.name} Delivered Ahead (-$${spec.price.toLocaleString()})`, 'cyan', 3.2);
+    this.showBanner('GARAGE DELIVERY', `${spec.name} Delivered Ahead (-${spec.price.toLocaleString()} DH)`, 'cyan', 3.2);
     this.emitHud();
     return true;
   }
@@ -1040,7 +1033,7 @@ export class Gta7GameEngine {
     active = true
   ) {
     this.sound.unlock();
-    if (action === 'enter' && active) this.handleVehicleToggle();
+    if (action === 'enter' && active) this.interact();
     else if (action === 'cover') { if (active) this.toggleCover(); }
     else if (action === 'reload') { if (active) this.reload(); }
     else if (action === 'attack') this.mouseDown = this.virtualFire = active;
@@ -1115,11 +1108,7 @@ export class Gta7GameEngine {
         const ex = bx - ax, ez = bz - az, t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez || 1)));
         if (Math.hypot(x - ax - ex * t, z - az - ez * t) <= r) out.push({ ax, az, bx, bz, top, car });
       };
-      if (oujda && z > 560) for (const id of oujda.solids.near(x, z)) { const { p, h } = oujda.solids.polys[id]; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) near(p[j], p[j + 1], p[i], p[i + 1], h - this.py, -1); }
-      else for (const c of this.layout.colliders) {
-        if (c.minX - r > x || c.maxX + r < x || c.minZ - r > z || c.maxZ + r < z || c.kind === 'water_edge') continue;
-        const h = c.maxY - this.py; near(c.minX, c.minZ, c.maxX, c.minZ, h, -1); near(c.maxX, c.minZ, c.maxX, c.maxZ, h, -1); near(c.maxX, c.maxZ, c.minX, c.maxZ, h, -1); near(c.minX, c.maxZ, c.minX, c.minZ, h, -1);
-      }
+      if (oujda) for (const id of oujda.solids.near(x, z)) { const { p, h } = oujda.solids.polys[id]; for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) near(p[j], p[j + 1], p[i], p[i + 1], h - this.py, -1); }
       this.vehicles.forEach((v, i) => {
         if (v.kind === 'helicopter' || v.halfW < 0.7 || Math.abs(v.speed) > 0.8 || Math.abs(v.y - this.py) > 1 || Math.hypot(v.x - x, v.z - z) > v.halfL + r + 1) return;
         const s = Math.sin(v.heading), c = Math.cos(v.heading), q = (a: number, b: number): [number, number] => [v.x + c * a * v.halfW + s * b * v.halfL, v.z - s * a * v.halfW + c * b * v.halfL], k = [q(-1, -1), q(1, -1), q(1, 1), q(-1, 1)], top = this.carTop(v);
@@ -1147,7 +1136,7 @@ export class Gta7GameEngine {
   /** A frame behind cover. Returns false when the player lets go. */
   private stepCover(dt: number, moveX: number, moveZ: number, moveMag: number, fire: boolean): boolean {
     const c = this.cover!, car = this.coverCar;
-    if (this.justPressed.has('Space') || this.justPressed.has('KeyC') || this.py < WATER_LEVEL || (car && (Math.abs(car.speed) > 0.8 || car.hasDriver && !car.parkedCar && Math.hypot(car.vx, car.vz) > 0.8))) { this.leaveCover(); return false; }
+    if (this.justPressed.has('Space') || this.justPressed.has('KeyC') || (car && (Math.abs(car.speed) > 0.8 || car.hasDriver && !car.parkedCar && Math.hypot(car.vx, car.vz) > 0.8))) { this.leaveCover(); return false; }
     const camX = Math.sin(this.camYaw), camZ = Math.cos(this.camYaw), armed = this.pWeapon !== 'unarmed', aim = armed && this.rightMouseDown, away = moveX * c.nx + moveZ * c.nz, slide = moveX * c.tx + moveZ * c.tz;
     const running = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     this.coverAway = moveMag > 0.3 && away > 0.62 && !aim ? this.coverAway + dt * (running ? 3 : 1) : 0;
@@ -1161,7 +1150,7 @@ export class Gta7GameEngine {
     this.peekK += ((popped ? 1 : 0) - this.peekK) * (1 - Math.exp(-(popped ? 15 : 11) * dt)); if (!popped && this.peekK < 0.04) { this.peekK = 0; this.peek = 'none'; }
     const wantBlind = fire && armed && !popped && (c.low || c.corner !== 0) && this.reloading <= 0; this.blind += ((wantBlind ? 1 : 0) - this.blind) * (1 - Math.exp(-(wantBlind ? 20 : 6) * dt));
     const shown = this.peekK, at = coverPoint(c, _spot), tx = at.x + this.peekStep.x * shown, tz = at.z + this.peekStep.z * shown, k = 1 - Math.exp(-14 * dt), px = this.px, pz = this.pz;
-    this.px += (tx - this.px) * k; this.pz += (tz - this.pz) * k; this.py = groundHeightAt(this.px, this.pz, this.py); this.pvx = (this.px - px) / dt; this.pvz = (this.pz - pz) / dt; this.pvy = 0; this.pGrounded = true;
+    this.px += (tx - this.px) * k; this.pz += (tz - this.pz) * k; this.py = groundHeightAt(this.px, this.pz); this.pvx = (this.px - px) / dt; this.pvz = (this.pz - pz) / dt; this.pvy = 0; this.pGrounded = true;
     // ---- which way the body faces: back to the wall, half turned to where it is going; towards the target when leaning out
     const turn = c.low ? 0.75 : 0.45, rest = Math.atan2(c.nx * Math.cos(turn) + c.tx * c.side * Math.sin(turn), c.nz * Math.cos(turn) + c.tz * c.side * Math.sin(turn));
     this.pHeading = lerpAngle(this.pHeading, shown > 0.25 ? this.aimYaw : rest, 1 - Math.exp(-16 * dt));
@@ -1192,14 +1181,14 @@ export class Gta7GameEngine {
     this.city?.setNight(tod === 'night' ? 1 : tod === 'sunset' ? 0.55 : tod === 'golden' ? 0.12 : 0);
     setHeadlightBeams(tod === 'night' ? 1 : tod === 'sunset' ? 0.6 : 0);
     this.city?.sun.value.copy(this.sunOffset).normalize();
-    if (this.city) this.scene.remove(this.city.group); // the Solaris material pass must not restyle Oujda
+    if (this.city) this.scene.remove(this.city.group); // the material pass is for cars and people, the city has its own look
     const nextEnv = buildHDRIEnvironment(this.renderer, tod);
     if (this.envTexture) this.envTexture.dispose();
     this.envTexture = nextEnv;
     this.scene.environment = nextEnv;
     void this.applyPanorama(tod); this.hangSky();
-    applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.quality);
-    syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
+    applySceneRealismPass(this.scene, this.world.sunLight, this.quality);
+    syncRealismGraphicsState(this.renderer, this.graphics, this.bloomPass, this.bokehPass);
     if (this.city) this.scene.add(this.city.group);
     this.worldClockMinutes =
       tod === 'golden' ? 17 * 60 + 20 : tod === 'noon' ? 12 * 60 + 30 : tod === 'sunset' ? 19 * 60 + 45 : 23 * 60 + 15;
@@ -1216,8 +1205,7 @@ export class Gta7GameEngine {
 
   public updateGraphics(patch: Partial<GraphicsSettings>) {
     this.graphics = { ...this.graphics, ...patch }; if (patch.exposure) this.hangSky();
-    this.world.applyGraphicsSettings(this.graphics);
-    syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
+    syncRealismGraphicsState(this.renderer, this.graphics, this.bloomPass, this.bokehPass);
     for (const v of this.vehicles) {
       for (const beam of v.rig.headlightBeams) {
         beam.visible = this.graphics.volumetricLight;
@@ -1233,12 +1221,10 @@ export class Gta7GameEngine {
   }
 
   public teleportToDistrict(districtId: string) {
-    const place = districtId.startsWith('oujda:') && oujda ? oujda.places[Number(districtId.slice(6))] : null;
-    const d = place ?? DISTRICTS.find((x) => x.id === districtId);
-    if (!d) return;
-    if ('spawnX' in d) this.placePlayer(d.spawnX, d.spawnZ, d.spawnHeading); else this.placePlayer(d.x, d.z);
+    const p = oujda?.places[Number(districtId.slice(6))]; if (!p) return;
+    this.placePlayer(p.x, p.z);
     this.resumeGame();
-    this.showBanner(d.name.toUpperCase(), d.subtitle, 'gold', 2.8);
+    this.showBanner(p.name.toUpperCase(), p.subtitle, 'gold', 2.8);
   }
 
   public startMissionByIndex(index: number) {
@@ -1263,7 +1249,7 @@ export class Gta7GameEngine {
   public cycleRadio() {
     this.sound.unlock();
     const st = this.sound.cycleRadio();
-    this.showBanner(st.toUpperCase(), 'Solaris Car & Personal Audio', 'cyan', 2.0);
+    this.showBanner(st.toUpperCase(), 'Car & Personal Audio', 'cyan', 2.0);
     this.emitHud();
   }
 
@@ -1336,7 +1322,7 @@ export class Gta7GameEngine {
     if (this.gameState === 'title') {
       if (code === 'Enter' || code === 'Space') {
         e.preventDefault();
-        this.startGame('oujda');
+        this.startGame();
       }
       return;
     }
@@ -1470,7 +1456,7 @@ export class Gta7GameEngine {
       this.playerSirenActive = !this.playerSirenActive;
       this.sound.playHorn(true);
       this.showBanner(
-        this.playerSirenActive ? 'SC-PD SIREN & STROBES ON' : 'SC-PD SIREN OFF',
+        this.playerSirenActive ? 'POLICE SIREN & STROBES ON' : 'POLICE SIREN OFF',
         this.playerSirenActive ? 'Civilian Traffic Yields Ahead' : 'Stealth Cruise Mode',
         'cyan',
         1.8
@@ -1498,21 +1484,16 @@ export class Gta7GameEngine {
     this.emitHud();
   }
 
-  private findNearestCustomsGarage(maxDist: number): CustomsGarageSpec | null {
-    if (!this.activeVehicle || this.activeVehicle.kind === 'helicopter') return null;
-    for (const cg of CUSTOMS_GARAGES) {
-      if (Math.hypot(this.activeVehicle.x - cg.x, this.activeVehicle.z - cg.z) <= maxDist) {
-        return cg;
-      }
-    }
-    return null;
+  private findNearestGarage(maxDist: number): GarageSpec | null {
+    const v = this.activeVehicle; if (!v || v.kind === 'helicopter') return null;
+    return garages().find((g) => Math.hypot(v.x - g.x, v.z - g.z) <= maxDist) ?? null;
   }
 
   private tryUseCustomsGarage() {
-    const cg = this.findNearestCustomsGarage(11.5);
+    const cg = this.findNearestGarage(11.5);
     if (!cg || !this.activeVehicle) return;
     if (this.pCash < 500) {
-      this.showBanner('SOLARIS CUSTOMS', 'Need $500 for Full Repair & Respray', 'red', 2.2);
+      this.showBanner('GARAGE OUJDA', 'Need 500 DH for Full Repair & Respray', 'red', 2.2);
       return;
     }
 
@@ -1530,9 +1511,9 @@ export class Gta7GameEngine {
       this.lastAnnouncedStars = 0;
       this.policeDispatchText = null;
       if (this.policeHeli) this.policeHeli.rig.root.visible = false;
-      this.showBanner('SOLARIS CUSTOMS · HEAT CLEARED', '100% Repaired · Fresh Plates & Pearlescent Respray', 'cyan', 3.2);
+      this.showBanner('GARAGE OUJDA · HEAT CLEARED', '100% Repaired · Fresh Plates & Pearlescent Respray', 'cyan', 3.2);
     } else {
-      this.showBanner('SOLARIS CUSTOMS · REPAIRED', 'Chassis 100% · Nitro Full · Custom Metallic Paint', 'gold', 2.8);
+      this.showBanner('GARAGE OUJDA · REPAIRED', 'Chassis 100% · Nitro Full · Custom Metallic Paint', 'gold', 2.8);
     }
 
     this.sound.playChime('mission');
@@ -1687,7 +1668,6 @@ export class Gta7GameEngine {
     const dt = Math.min(rawDt, 0.1), steps = dt > 0.05 ? 2 : 1;
 
     this.elapsed += dt;
-    this.world.updateWater(this.elapsed);
 
     if (this.gameState === 'title') {
       this.updateTitleFlyover(dt);
@@ -1726,13 +1706,12 @@ export class Gta7GameEngine {
     const focusX = this.activeVehicle ? this.activeVehicle.x : this.px;
     const focusZ = this.activeVehicle ? this.activeVehicle.z : this.pz;
     // the sun travels with the player; whole-metre steps keep shadow edges from crawling
-    const viewX = this.gameState === 'title' ? this.camera.position.x : focusX, viewZ = this.gameState === 'title' ? this.camera.position.z : focusZ, focusY = this.gameState === 'title' ? 0 : this.py;
+    const viewX = this.gameState === 'title' ? this.camera.position.x : focusX, viewZ = this.gameState === 'title' ? this.camera.position.z : focusZ;
     const sx = Math.round(viewX), sz = Math.round(viewZ);
     this.world.sunLight.target.position.set(sx, 0, sz);
     this.world.sunLight.position.set(sx + this.sunOffset.x, this.sunOffset.y, sz + this.sunOffset.z);
     this.world.skyMesh.position.set(viewX, 0, viewZ);
-    this.world.group.visible = viewZ < 1300 + focusY * 6;
-    this.city?.update(viewX, viewZ, this.elapsed);
+    this.city?.update(viewX, viewZ, this.elapsed, this.camera.position.y > 32, this.camera.position.y > 8);
     this.guide.update(this.gps, this.gameState !== 'title' && this.activeVehicle?.kind !== 'helicopter', this.elapsed);
 
     this.hideUnseen();
@@ -1839,16 +1818,10 @@ export class Gta7GameEngine {
   }
 
   private updateTitleFlyover(dt: number) {
+    // over Place du 16 Août and its clock tower
     const angle = this.elapsed * 0.14;
-    const radius = 84;
-    if (oujda) {
-      // over Place du 16 Aout and its clock tower
-      this.camera.position.set(OUJDA_SPAWN.x + Math.sin(angle) * 105, 46 + Math.sin(angle * 1.4) * 9, OUJDA_SPAWN.z + Math.cos(angle) * 105);
-      this.camera.lookAt(OUJDA_SPAWN.x, 8, OUJDA_SPAWN.z);
-    } else {
-      this.camera.position.set(Math.sin(angle) * radius - 14, 28 + Math.sin(angle * 1.4) * 7, Math.cos(angle) * radius + 12);
-      this.camera.lookAt(-18, 10, 12);
-    }
+    this.camera.position.set(OUJDA_SPAWN.x + Math.sin(angle) * 105, 46 + Math.sin(angle * 1.4) * 9, OUJDA_SPAWN.z + Math.cos(angle) * 105);
+    this.camera.lookAt(OUJDA_SPAWN.x, 8, OUJDA_SPAWN.z);
     const idlePose = computeHumanoidPose({
       locomotion: 'idle',
       stridePhase: 0,
@@ -1885,13 +1858,13 @@ export class Gta7GameEngine {
   /** The cab as the choreography sees it: seat, width, kerb height and where the door handle is right now. */
   private cabOf(v: VehicleEntity): Cab {
     const c = this._cab; c.seat = VEHICLE_SPECS[v.brand].seat; c.halfW = v.kind === 'helicopter' ? 1.05 : v.halfW; c.door = v.rig.doorHandle();
-    const d = doorStep(c); c.ground = Math.max(-0.3, Math.min(0.5, groundHeightAt(v.x + Math.cos(v.heading) * d[0] + Math.sin(v.heading) * d[2], v.z - Math.sin(v.heading) * d[0] + Math.cos(v.heading) * d[2], v.y) - v.y)); return c;
+    const d = doorStep(c); c.ground = Math.max(-0.3, Math.min(0.5, groundHeightAt(v.x + Math.cos(v.heading) * d[0] + Math.sin(v.heading) * d[2], v.z - Math.sin(v.heading) * d[0] + Math.cos(v.heading) * d[2]) - v.y)); return c;
   }
   private readonly _cab: Cab = { seat: [0, 0, 0], halfW: 1, ground: 0, door: null };
   /** Car frame to world; `slip` shifts the whole body (used to melt into the scene from wherever it began). */
   private actAt(rig: HumanoidRig, v: VehicleEntity, b: Body, dt: number, scared = 0, slip = 0, slipX = 0, slipZ = 0, slipA = 0) {
     const s = Math.sin(v.heading), c = Math.cos(v.heading), at = (q: V3): V3 => [v.x + c * q[0] + s * q[2] + slipX * slip, v.y + q[1], v.z - s * q[0] + c * q[2] + slipZ * slip];
-    const hip = at(b.hip); rig.root.position.set(hip[0], groundHeightAt(hip[0], hip[2], v.y), hip[2]); rig.contactShadow.visible = b.scale > 0.97;
+    const hip = at(b.hip); rig.root.position.set(hip[0], groundHeightAt(hip[0], hip[2]), hip[2]); rig.contactShadow.visible = b.scale > 0.97;
     rig.act({ ...b, hip, face: v.heading + b.face + slipA * slip, feet: [at(b.feet[0]), at(b.feet[1])], hands: [b.hands[0] && at(b.hands[0]), b.hands[1] && at(b.hands[1])] }, dt, scared);
   }
   private joinScene(rig: HumanoidRig) { if (rig.root.parent !== this.scene) { this.scene.add(rig.root); rig.root.rotation.set(0, 0, 0); } rig.root.visible = true; }
@@ -1957,7 +1930,7 @@ export class Gta7GameEngine {
       }
       const [wx, wz] = wayToDoor(lx, lz, cab.halfW, v.halfL, door), dx = wx - lx, dz = wz - lz, d = Math.hypot(dx, dz) || 1, speed = left > 2 ? 5 : 2.4 + left * 0.9, k = Math.min(1, (speed * dt) / d);
       const mx = (cosH * dx + sinH * dz) * k, mz = (-sinH * dx + cosH * dz) * k, hit = this.hitWorld(this.px + mx, this.pz + mz, 0.3, 0, 0, this.py);
-      this.px = hit.x; this.pz = hit.z; this.py = groundHeightAt(this.px, this.pz, this.py); this.pvx = mx / dt; this.pvz = mz / dt;
+      this.px = hit.x; this.pz = hit.z; this.py = groundHeightAt(this.px, this.pz); this.pvx = mx / dt; this.pvz = mz / dt;
       this.pHeading = lerpAngle(this.pHeading, left < 0.7 ? v.heading + IN : Math.atan2(mx, mz), 1 - Math.exp(-13 * dt));
       this.poseOnFoot(dt, left > 2 ? 'jog' : 'walk', speed);
       return;
@@ -1994,7 +1967,7 @@ export class Gta7GameEngine {
     if (seq.phase === 'threat') {
       // steps back, gun on the driver, who climbs out with both hands up
       const u = p < 0.8 ? smooth01(p / 0.3) : 1 - smooth01((p - 0.8) / 0.2), lx = door[0] + 0.85 * u, lz = door[2] - 0.5 * u, x = v.x + cosH * lx + sinH * lz, z = v.z - sinH * lx + cosH * lz, sp = Math.hypot(x - this.px, z - this.pz) / Math.max(dt, 1e-3);
-      this.px = x; this.pz = z; this.py = groundHeightAt(x, z, v.y); const q = seq.victim?.root.position ?? v.rig.root.position;
+      this.px = x; this.pz = z; this.py = groundHeightAt(x, z); const q = seq.victim?.root.position ?? v.rig.root.position;
       this.pHeading = lerpAngle(this.pHeading, Math.atan2(q.x - x, q.z - z), 1 - Math.exp(-14 * dt));
       this.poseOnFoot(dt, sp > 0.3 ? 'walk' : 'idle', sp, { aiming: p < 0.86, aimPitch: 0.12 * (1 - p), forwardNorm: p < 0.5 ? -0.3 : 0.3 });
       if (p >= 1) { seq.slipX = x - (v.x + cosH * door[0] + sinH * door[2]); seq.slipZ = z - (v.z - sinH * door[0] + cosH * door[2]); seq.slipA = turnTo(v.heading + IN, this.pHeading); seq.total = 0; this.beginPhase('enter', DURATION.enter); }
@@ -2008,7 +1981,7 @@ export class Gta7GameEngine {
       this.mountPlayerIntoVehicle(v); this.vehicleEntry = null;
       this.closingDoorVehicle = { vehicle: v, timer: 0, duration: cab.door ? 0.5 : 0.1 };                // the door swings shut while driving off is already possible
       this.sound.playEngineStart(v.kind === 'hypercar' || v.kind === 'muscle');
-      if (v.isPolice) this.showBanner(seq.carjackHandled ? 'OFFICER PULLED FROM CRUISER' : 'SC-PD UNIT HIJACKED', this.touch ? 'Siren button: lights and sound' : 'Press [H] to Toggle Police Siren & Strobe Bar', 'red', 2.6);
+      if (v.isPolice) this.showBanner(seq.carjackHandled ? 'OFFICER PULLED FROM CRUISER' : 'POLICE UNIT HIJACKED', this.touch ? 'Siren button: lights and sound' : 'Press [H] to Toggle Police Siren & Strobe Bar', 'red', 2.6);
       else if (seq.carjackHandled) this.showBanner('DRIVER PULLED OUT', this.touch ? `${v.name} is yours` : `${v.name.toUpperCase()} Stolen · [H] Horn`, 'gold', 2.6);
       else if (v.kind === 'helicopter') this.showBanner(v.name.toUpperCase(), this.touch ? 'Up and Down to climb · left thumb to fly' : 'Space Ascend · Shift Descend · WASD Fly', 'cyan', 3.4);
       else this.showBanner(v.name.toUpperCase(), this.touch ? '' : 'Shift Nitro · Space Drift · [H] Horn · [B] Customs', 'gold', 2.5);
@@ -2061,9 +2034,7 @@ export class Gta7GameEngine {
     if (this.keys.has('Comma')) this.camYaw += 1.9 * dt;
     if (this.keys.has('Period') || this.keys.has('KeyZ')) this.camYaw -= 1.9 * dt;
 
-    if (this.justPressed.has('KeyE')) {
-      this.handleVehicleToggle();
-    }
+    if (this.justPressed.has('KeyE')) this.interact();
 
     this.stepClosingDoor(dt);
     this.stepActors(dt);
@@ -2080,7 +2051,7 @@ export class Gta7GameEngine {
       this.updatePlayerOnFoot(dt);
     }
 
-    this.managePopulation(dt);
+    this.managePopulation(dt); this.stepPosts(dt);
     this.updatePoliceDispatchWaves(dt);
     this.updatePoliceHelicopter(dt);
     if (this.rightMouseDown && !this.activeVehicle && this.pWeapon !== 'unarmed') {
@@ -2205,7 +2176,7 @@ export class Gta7GameEngine {
     v.vx *= 0.12;
     v.vz *= 0.12;
     this.showBanner(
-      v.isSwat ? 'SC-PD SWAT SQUAD DEPLOYED' : 'SC-PD OFFICERS ON FOOT',
+      v.isSwat ? 'SWAT SQUAD DEPLOYED' : 'POLICE OFFICERS ON FOOT',
       v.isSwat ? 'Armored Carbine Operators Advancing!' : 'Officers Exited Patrol Cruiser — Engaging!',
       'red',
       2.3
@@ -2309,10 +2280,9 @@ export class Gta7GameEngine {
       this.pCrouching = false;
     }
     const walking = this.keys.has('AltLeft') || this.keys.has('AltRight');
-    const inWater = this.py < WATER_LEVEL + 0.15;
 
     if (wantSprint) {
-      this.pStamina = Math.max(0, this.pStamina - 20 * dt);
+      if (this.elapsed > this.windUntil) this.pStamina = Math.max(0, this.pStamina - 20 * dt);
     } else {
       this.pStamina = Math.min(100, this.pStamina + 18 * dt);
     }
@@ -2336,8 +2306,7 @@ export class Gta7GameEngine {
       this.pGrounded &&
       this.pRollTimer <= 0 &&
       this.pSlideTimer <= 0 &&
-      this.pVaultTimer <= 0 &&
-      !inWater
+      this.pVaultTimer <= 0
     ) {
       if (wantSprint && curHorizSpeed > 6.8) {
         this.pSlideTimer = 0.54;
@@ -2389,8 +2358,7 @@ export class Gta7GameEngine {
       wantAttack &&
       this.pFireCooldown <= 0 &&
       this.pRollTimer <= 0 &&
-      this.pVaultTimer <= 0 &&
-      !inWater
+      this.pVaultTimer <= 0
     ) {
       this.performPlayerAttack();
     }
@@ -2408,7 +2376,7 @@ export class Gta7GameEngine {
       crouching: this.pCrouching,
       aiming,
       strafe: this.cameraMode === 'eyes',
-      inWater,
+      inWater: false,
       grounded: this.pGrounded,
       rollTimer: this.pRollTimer,
       slideTimer: this.pSlideTimer,
@@ -2433,7 +2401,6 @@ export class Gta7GameEngine {
     if (
       this.pJumpBuffer > 0 &&
       this.pCoyoteTimer > 0 &&
-      !inWater &&
       this.pRollTimer <= 0 &&
       this.pSlideTimer <= 0 &&
       this.pVaultTimer <= 0
@@ -2453,16 +2420,11 @@ export class Gta7GameEngine {
       this.sound.playFootstep('asphalt');
     }
 
-    if (inWater) {
-      this.pvy += (WATER_LEVEL - 0.55 - this.py) * 8 * dt;
-      this.pvy *= Math.exp(-4 * dt);
-    } else {
-      this.pvy -= 22.5 * dt;
-    }
+    this.pvy -= 22.5 * dt;
 
     const prevX = this.px;
     const prevZ = this.pz;
-    this.px = limitX(this.px + this.pvx * dt, this.pz);
+    this.px = limitX(this.px + this.pvx * dt);
     this.pz = limitZ(this.pz + this.pvz * dt);
     this.py += this.pvy * dt;
 
@@ -2470,11 +2432,11 @@ export class Gta7GameEngine {
     this.px = col.x;
     this.pz = col.z;
 
-    const groundY = groundHeightAt(this.px, this.pz, this.py);
-    if (this.py <= groundY && (!inWater || groundY > WATER_LEVEL)) {
+    const groundY = groundHeightAt(this.px, this.pz);
+    if (this.py <= groundY) {
       if (!this.pGrounded && this.pvy < -5) {
         this.pLandCompression = Math.min(1, Math.abs(this.pvy) / 14);
-        this.sound.playFootstep(this.pz > 275 && !(oujda && this.pz > 600) && !onBridge(this.px, this.pz) ? 'sand' : 'asphalt');
+        this.sound.playFootstep(oujda?.surfaceAt(this.px, this.pz) === 'grass' ? 'sand' : 'asphalt');
       }
       this.py = groundY;
       this.pvy = 0;
@@ -2487,9 +2449,7 @@ export class Gta7GameEngine {
     const stepDist = Math.hypot(this.px - prevX, this.pz - prevZ);
     this.stats.distanceKm += stepDist / 1000;
 
-    if (inWater) {
-      this.pStridePhase += (2.5 + horizSpeed * 1.1) * dt;
-    } else if (this.pGrounded && horizSpeed > 0.22 && this.pSlideTimer <= 0) {
+    if (this.pGrounded && horizSpeed > 0.22 && this.pSlideTimer <= 0) {
       const strideLength = this.pCrouching ? 1.05 : 1.38 + (horizSpeed / 10.2) * 0.74;
       this.pStridePhase += (stepDist / strideLength) * Math.PI * 2;
 
@@ -2497,7 +2457,7 @@ export class Gta7GameEngine {
       if (stepIndex !== this.pLastFootStep) {
         this.pLastFootStep = stepIndex;
         if (!this.pCrouching) {
-          this.sound.playFootstep(this.pz > 275 && !(oujda && this.pz > 600) && !onBridge(this.px, this.pz) ? 'sand' : 'asphalt');
+          this.sound.playFootstep(oujda?.surfaceAt(this.px, this.pz) === 'grass' ? 'sand' : 'asphalt');
         }
       }
     }
@@ -2508,7 +2468,6 @@ export class Gta7GameEngine {
     if (this.pVaultTimer > 0) locomotion = 'vault';
     else if (this.pSlideTimer > 0) locomotion = 'slide';
     else if (this.pRollTimer > 0) locomotion = 'roll';
-    else if (inWater) locomotion = 'swim';
     else if (!this.pGrounded) locomotion = this.pvy > 0 ? 'jump' : 'fall';
     else if (this.pMeleeTimer > 0) locomotion = 'melee';
     else if (this.pCrouching) locomotion = horizSpeed > 0.28 ? 'crouch_walk' : 'crouch';
@@ -2571,7 +2530,7 @@ export class Gta7GameEngine {
     this.playerRig.applyPose(pose, dt);
     this.playerRig.root.position.set(this.px, this.py, this.pz);
     this.playerRig.root.rotation.y = this.pHeading;
-    this.playerRig.contactShadow.visible = !inWater;
+    this.playerRig.contactShadow.visible = true;
     this.playerRig.contactShadow.position.y = Math.max(0.025, groundY - this.py + 0.025);
   }
 
@@ -2776,9 +2735,9 @@ export class Gta7GameEngine {
       const targetVy = ascend * 18;
       v.vy += (targetVy - v.vy) * (1 - Math.exp(-3.4 * dt));
 
-      v.x = limitX(v.x + v.vx * dt, v.z);
+      v.x = limitX(v.x + v.vx * dt);
       v.z = limitZ(v.z + v.vz * dt);
-      const minY = Math.max(WATER_LEVEL + 0.8, groundHeightAt(v.x, v.z));
+      const minY = groundHeightAt(v.x, v.z);
       v.y = Math.max(minY, Math.min(165, v.y + v.vy * dt));
       if (v.y <= minY + 0.05) {
         v.vy = Math.max(0, v.vy);
@@ -2847,11 +2806,11 @@ export class Gta7GameEngine {
         }
       }
 
-      v.x = limitX(v.x + v.vx * dt, v.z);
+      v.x = limitX(v.x + v.vx * dt);
       v.z = limitZ(v.z + v.vz * dt);
 
-      const groundY = groundHeightAt(v.x, v.z, v.y);
-      const prevGroundY = groundHeightAt(prevX, prevZ, v.y);
+      const groundY = groundHeightAt(v.x, v.z);
+      const prevGroundY = groundHeightAt(prevX, prevZ);
       const slopeVy = (groundY - prevGroundY) / Math.max(dt, 0.001);
 
       if (v.grounded) {
@@ -2879,7 +2838,7 @@ export class Gta7GameEngine {
               const bonus = jumpDist * 85;
               this.pCash += bonus;
               if (jumpDist > this.stats.bestStuntM) this.stats.bestStuntM = jumpDist;
-              this.showBanner(`STUNT JUMP · ${jumpDist}M`, `+$${bonus.toLocaleString()} Airtime Bonus`, 'gold', 3.0);
+              this.showBanner(`STUNT JUMP · ${jumpDist}M`, `+${bonus.toLocaleString()} DH Airtime Bonus`, 'gold', 3.0);
               this.sound.playChime('mission');
               this.saveProgress();
             }
@@ -2890,7 +2849,7 @@ export class Gta7GameEngine {
         }
       }
 
-      const col = collideCar(this.layout.colliders, v);
+      const col = collideCar(v);
       if (col.hit) {
         v.x = col.x;
         v.z = col.z;
@@ -3014,7 +2973,7 @@ export class Gta7GameEngine {
     v.rig.root.rotation.y = v.heading;
     v.rig.bodyGroup.rotation.x = v.bodyPitch;
     v.rig.bodyGroup.rotation.z = v.bodyRoll;
-    const groundAtV = groundHeightAt(v.x, v.z, v.y);
+    const groundAtV = groundHeightAt(v.x, v.z);
     v.rig.contactShadow.position.y = Math.max(0.03, groundAtV - v.y + 0.03);
 
     this.px = v.x;
@@ -3046,7 +3005,7 @@ export class Gta7GameEngine {
       this.lastAnnouncedStars = stars;
       this.sound.playPoliceRadioDispatch();
       if (stars === 1) {
-        this.policeDispatchText = '10-31 CITATION · SC-PD PATROL UNITS RESPONDING';
+        this.policeDispatchText = '10-31 CITATION · POLICE PATROL UNITS RESPONDING';
       } else if (stars === 2) {
         this.policeDispatchText = '10-80 ACTIVE PURSUIT · INTERCEPTORS EN ROUTE';
       } else if (stars === 3) {
@@ -3056,8 +3015,8 @@ export class Gta7GameEngine {
         this.policeDispatchText = 'CODE RED · HEAVY SWAT CARBINE TEAMS DEPLOYED';
         this.showBanner('★★★★ SWAT STRIKE TEAMS', '150-HP Armored Carbine Operators Incoming', 'red', 3.0);
       } else if (stars >= 5) {
-        this.policeDispatchText = 'CITYWIDE LOCKDOWN · SC-PD AIR ONE HELICOPTER INBOUND';
-        this.showBanner('★★★★★ FULL LOCKDOWN', 'SC-PD Air One Searchlight Helicopter Deployed!', 'red', 3.4);
+        this.policeDispatchText = 'CITYWIDE LOCKDOWN · POLICE AIR ONE HELICOPTER INBOUND';
+        this.showBanner('★★★★★ FULL LOCKDOWN', 'Police Air One Searchlight Helicopter Deployed!', 'red', 3.4);
       }
     } else if (!this.wanted.spotted) {
       this.policeDispatchText = 'LOSING VISUAL · STAY OUT OF POLICE SEARCH CONES';
@@ -3181,11 +3140,7 @@ export class Gta7GameEngine {
 
   /** Signal seen by a driver about to enter the node at the end of the track. */
   private signalFor(t: Track, dx: number, dz: number): 'green' | 'amber' | 'red' {
-    const n = this.roads.end(t.d), k = n - this.solarisRoads.firstNode;
-    if (k < 0 || k >= this.solarisRoads.nodeCount) return this.roads.signal(n, dx, dz, this.elapsed);
-    if (this.roads.nodes[n].out.length < 3) return 'green';
-    const sig = this.world.getTrafficSignalState();
-    return Math.abs(dz) >= Math.abs(dx) ? sig.nsPhase : sig.ewPhase;
+    return this.roads.signal(this.roads.end(t.d), dx, dz, this.elapsed);
   }
 
   /** Everyday driving: lanes, bends, lights, queues, and a way round whatever is parked in the road. */
@@ -3246,7 +3201,7 @@ export class Gta7GameEngine {
     v.steerAngle += (Math.max(-0.6, Math.min(0.6, -diff)) - v.steerAngle) * (1 - Math.exp(-9 * dt));
     v.vx = Math.sin(v.heading) * v.speed; v.vz = Math.cos(v.heading) * v.speed;
     v.x += v.vx * dt; v.z += v.vz * dt;
-    const col = collideCar(this.layout.colliders, v);
+    const col = collideCar(v);
     if (col.hit) { v.x = col.x; v.z = col.z; v.speed *= Math.exp(-2.5 * dt); if (v.speed < 1.2) v.blockedTime += dt * 1.6; }
 
     const nextTurn = t.next >= 0 && len - t.s < 26 ? turnAngle(g, t.d, t.next) : 0;
@@ -3327,7 +3282,7 @@ export class Gta7GameEngine {
     for (const p of [...this.peds]) {
       const dist = Math.hypot(p.x - fx, p.z - fz);
       if (p.id.includes('_exit_')) { if (dist > 140) { p.rig.dispose(); p.rig.root.removeFromParent(); p.laserLine?.removeFromParent(); this.peds.splice(this.peds.indexOf(p), 1); } continue; }
-      if (p.isPolice && this.wanted.stars > 0 && dist < 260) continue;
+      if (p.post || (p.isPolice && this.wanted.stars > 0 && dist < 260)) continue;
       if ((fresh || dist > 125 || p.stuckTime > 9) && placed < (fresh ? 99 : 5)) { this.placePed(p, fx, fz, fresh ? 7 : 42, fresh ? 90 : 118, fresh); placed++; }
     }
   }
@@ -3337,6 +3292,68 @@ export class Gta7GameEngine {
     const v = this.addVehicle({ id: `parked_${Math.round(c.x * 10)}_${Math.round(c.z * 10)}`, brand: c.brand, color: c.color, x: c.x, z: c.z, heading: c.yaw });
     v.parkedCar = c; this.vehicles.push(v);
     return v;
+  }
+
+  // ------------------------------------------------------------------ shops and homes
+  private postTimer = 0; private robTime = 0; private windUntil = 0;
+  private readonly robbed = new Map<number, number>();
+  private readonly _at = { x: 0, z: 0 };
+
+  /** What the player can do with the building they stand at: open its door, buy something. */
+  private placeAction(): { kind: 'door' | 'buy' | 'locked'; i: number; text: string } | null {
+    const I = oujda?.interiors; if (!I || this.activeVehicle || this.vehicleEntry) return null;
+    const i = I.at(this.px, this.pz), q = i < 0 ? null : I.info(i)!;
+    if (q && !q.home) {
+      const l = I.toLocal(i, this.px, this.pz, this._at), t = TRADE[I.room[i]], keeper = this.peds.find((p) => p.post?.id === i * 8);
+      if (!keeper || keeper.koTimer > 0 || keeper.cowerTimer > 0 || keeper.handsUpTimer > 0 || Math.hypot(l.x - q.spot[0], l.z - q.spot[1]) > 1.3) return null;
+      return { kind: 'buy', i, text: `[E] Buy ${t.item} · ${t.price} DH` };
+    }
+    const d = I.doorNear(this.px, this.pz); if (d < 0) return null;
+    return I.room[d] === 255 ? { kind: 'locked', i: d, text: 'Nobody home' } : { kind: 'door', i: d, text: I.doors.get(d)?.open ? '[E] Close the door' : '[E] Open the door' };
+  }
+
+  private interact() {
+    const here = this.placeAction(), I = oujda?.interiors;
+    if (!here || !I || (here.kind === 'locked' && this.findNearestVehicle(5.4))) { this.handleVehicleToggle(); return; }
+    if (here.kind === 'locked') { this.sound.playChime('melee'); return; }
+    if (here.kind === 'door') { I.toggle(here.i); this.sound.playDoor(I.doors.get(here.i)?.open ? 'open' : 'close'); this.emitHud(); return; }
+    const t = TRADE[I.room[here.i]];
+    if (this.pCash < t.price) { this.showBanner('MA KAFYACH', `${t.item} costs ${t.price} DH`, 'red', 1.8); return; }
+    this.pCash -= t.price; this.sound.playChime('pickup');
+    if (t.heal) this.pHealth = Math.min(this.pMaxHealth, this.pHealth + t.heal);
+    if (t.armor) this.pArmor = Math.min(100, this.pArmor + t.armor);
+    if (t.run) { this.windUntil = this.elapsed + t.run; this.pStamina = 100; }
+    if (t.lose) for (let k = 0; k < t.lose && this.wanted.stars > 0 && !this.seenByPolice(); k++) this.wanted = dropWantedStar(this.wanted);
+    this.showBanner(t.say.toUpperCase(), I.room[here.i] === 8 ? NEWS[Math.floor(Math.random() * NEWS.length)] : `-${t.price} DH · ${t.item}`, 'gold', 2.4); this.emitHud();
+  }
+  private seenByPolice() { return this.peds.some((p) => p.isPolice && p.koTimer <= 0 && Math.hypot(p.x - this.px, p.z - this.pz) < 45 && clearFraction(p.x, p.y + 1.5, p.z, this.px, this.py + 1.3, this.pz) >= 1); }
+
+  /** Shopkeepers stand behind the counters near the player and families sit in the houses that are open. They are borrowed from the street. */
+  private stepPosts(dt: number) {
+    const I = oujda?.interiors; if (!I) return;
+    const i = this.activeVehicle ? -1 : I.at(this.px, this.pz), till = i >= 0 && !I.info(i)!.home ? this.peds.find((p) => p.post?.id === i * 8) : undefined;
+    if (till && till.handsUpTimer > 0 && this.rightMouseDown && (this.robbed.get(i) ?? 0) < this.elapsed) {
+      this.robTime += dt;
+      if (this.robTime > 2.2) { const loot = 250 + Math.floor(Math.random() * 14) * 50; this.robTime = 0; this.robbed.set(i, this.elapsed + 420); this.pCash += loot; this.wanted = addWantedHeat(this.wanted, 60); this.sound.playChime('checkpoint'); this.showBanner('L KISSA KHAWYA', `+${loot} DH · Police are on the way`, 'red', 2.6); this.emitHud(); }
+    } else this.robTime = 0;
+    this.postTimer -= dt; if (this.postTimer > 0) return; this.postTimer = 0.3;
+    const fx = this.activeVehicle?.x ?? this.px, fz = this.activeVehicle?.z ?? this.pz, want: { id: number; x: number; z: number; heading: number; sit: boolean; d: number }[] = [];
+    if (!this.activeVehicle || Math.abs(this.activeVehicle.speed) < 9) for (const k of I.near) {
+      const q = I.info(k); if (!q || I.depth[k] < 88 || (q.home && !I.doors.has(k))) continue;
+      (q.home ? q.people : q.keeper ? [[...q.keeper, 0]] : []).forEach(([x, z, yaw, sit], n) => { I.toWorld(k, x, z, this._at); const d = Math.hypot(this._at.x - fx, this._at.z - fz); if (d < 17) want.push({ id: k * 8 + n, x: this._at.x, z: this._at.z, heading: I.heading(k, yaw), sit: !!sit, d: q.home ? d * 0.3 : d }); });
+    }
+    want.sort((a, b) => a.d - b.d); want.length = Math.min(want.length, Math.max(2, Math.round(this.quality.peds * 0.3)));
+    const ids = new Set(want.map((w) => w.id));
+    for (const p of this.peds) if (p.post && !ids.has(p.post.id) && Math.hypot(p.x - fx, p.z - fz) > 19) { p.post = null; this.placePed(p, fx, fz, 42, 118, false); }
+    for (const w of want) {
+      if (this.peds.some((p) => p.post?.id === w.id)) continue;
+      let best: PedEntity | null = null, far = -Infinity; const shop = I.room[w.id >> 3];
+      // the doctor belongs into the pharmacy, people in work clothes into the hardware shop: elsewhere only when nobody else is around
+      const suits = (c: string) => (c === 'aicha' ? (shop === 2 ? 400 : -400) : c === 'rachid' || c === 'anas' ? (shop === 11 ? 400 : -400) : 0);
+      for (const p of this.peds) { if (p.post || p.isPolice || p.koTimer > 0 || p.id.includes('_exit_')) continue; const d = Math.hypot(p.x - fx, p.z - fz); const k = d + suits(p.rig.cast); if (d > 12 && k > far && !(d < 90 && this.inView(p.x, p.z, p.y))) { far = k; best = p; } }
+      if (!best) break;
+      Object.assign(best, { x: w.x, z: w.z, heading: w.heading, post: { id: w.id, x: w.x, z: w.z, heading: w.heading, sit: w.sit }, fleeing: false, stayTimer: 0, cowerTimer: 0, handsUpTimer: 0, stuckTime: 0, koTimer: 0, knockdownProgress: 0, hp: best.maxHp, baseActivity: 'none', track: null }); best.y = groundHeightAt(w.x, w.z);
+    }
   }
 
   // ------------------------------------------------------------------ people
@@ -3360,14 +3377,14 @@ export class Gta7GameEngine {
     for (let k = 0; k < 24 && ids.length; k++) {
       const id = ids[Math.floor(Math.random() * ids.length)], e = g.edges[id]; if (e.len < 9) continue;
       const d = id * 2 + (Math.random() < 0.5 ? 1 : 0), s = 3 + Math.random() * (e.len - 6), side = this.pedSide(id), q = g.sample(d, s, side, _gp), dist = Math.hypot(q.x - fx, q.z - fz);
-      if (dist < minD || dist > maxD || (oujda && q.z > 600 && (oujda.solids.heightAt(q.x, q.z) > 0 || oujda.surfaceAt(q.x, q.z) === 'water'))) continue;
+      if (dist < minD || dist > maxD || (oujda && oujda.solids.heightAt(q.x, q.z) > 0)) continue;
       if (!anyView && dist < 95 && this.inView(q.x, q.z, groundHeightAt(q.x, q.z))) continue;
-      if (idle && oujda && e.speed > 6 && q.z > 600 && oujda.surfaceAt(q.x, q.z) === 'road') continue;      // nobody chats in the middle of a crossing
+      if (idle && oujda && e.speed > 6 && oujda.surfaceAt(q.x, q.z) === 'road') continue;      // nobody chats in the middle of a crossing
       const along = Math.atan2(q.dx, q.dz), toRoad = Math.atan2(q.dz, -q.dx);
       put(q.x, q.z, along); p.side = side; p.track = { d, s, next: -1 };
       if (!idle) { p.baseActivity = act < 0.12 ? 'phone' : act < 0.22 ? 'call' : act < 0.36 && !p.isPolice ? 'carry' : 'none'; return; }
       p.stayTimer = 30 + Math.random() * 60;
-      if (act < 0.5 && oujda && q.z > 600) {                               // back against a wall
+      if (act < 0.5 && oujda) {                               // back against a wall
         const wx = -Math.sin(toRoad), wz = -Math.cos(toRoad);
         for (let m = 0.5; m < 6; m += 0.05) if (oujda.solids.heightAt(p.x + wx * m, p.z + wz * m) > 2.2) { put(p.x + wx * (m - 0.5), p.z + wz * (m - 0.5), toRoad); p.baseActivity = 'lean'; return; }
       }
@@ -3378,8 +3395,6 @@ export class Gta7GameEngine {
   /** Distance of the walking line from the middle of the road. */
   private pedSide(edge: number) {
     const e = this.roads.edges[edge];
-    if (edge >= this.solarisRoads.firstEdge) return e.width / 2 + 2 + Math.random() * 0.7;
-    if (e.name === 'Route de Saïdia' && e.width === 14) return 7.9;
     return e.speed <= 6 ? (Math.random() - 0.3) * (e.width / 2 - 0.8) : e.width / 2 + 1.55 + Math.random() * 0.6;
   }
 
@@ -3387,7 +3402,7 @@ export class Gta7GameEngine {
   private scare(p: PedEntity) {
     if (p.isPolice || p.fleeing || p.cowerTimer > 0 || p.koTimer > 0) return;
     p.stayTimer = 0; p.baseActivity = 'none'; p.handsUpTimer = 0; p.track = null;
-    if (Math.random() < 0.3) p.cowerTimer = 5 + Math.random() * 5; else p.fleeing = true;
+    if (p.post || Math.random() < 0.3) p.cowerTimer = 5 + Math.random() * 5; else p.fleeing = true;
   }
 
   private readonly _room = { turn: 0, pace: 1, px: 0, pz: 0 };
@@ -3418,12 +3433,14 @@ export class Gta7GameEngine {
       const sg = Math.sign(car.speed), fx = Math.sin(car.heading) * sg, fz = Math.cos(car.heading) * sg, dx = p.x - car.x, dz = p.z - car.z, side = dx * fz - dz * fx;
       if (dx * fx + dz * fz > 0 && Math.abs(side) < 2.3) { p.fleeing = true; p.stayTimer = 0; p.heading = Math.atan2(fz * (side >= 0 ? 1 : -1), -fx * (side >= 0 ? 1 : -1)); p.track = null; }
     }
-    if (p.cowerTimer > 0) { p.cowerTimer -= dt; activity = 'cower'; if (p.cowerTimer <= 0 && distPlayer < 25) p.fleeing = true; }
-    else if (p.handsUpTimer > 0) { p.handsUpTimer -= dt; activity = 'handsup'; want = Math.atan2(focusX - p.x, focusZ - p.z); if (p.handsUpTimer <= 0) p.fleeing = true; }
+    if (p.cowerTimer > 0) { p.cowerTimer -= dt; activity = 'cower'; if (p.cowerTimer <= 0 && distPlayer < 25 && !p.post) p.fleeing = true; }
+    else if (p.handsUpTimer > 0) { p.handsUpTimer -= dt; activity = 'handsup'; want = Math.atan2(focusX - p.x, focusZ - p.z); if (p.handsUpTimer <= 0) { if (p.post) p.cowerTimer = 6; else p.fleeing = true; } }
     else if (p.fleeing) {
       speed = 5.4 + p.speed * 0.6; p.track = null;
       if (p.stuckTime <= 0) want = lerpAngle(p.heading, Math.atan2(p.x - focusX, p.z - focusZ), Math.min(1, 2.5 * dt)); else p.stuckTime = Math.max(0, p.stuckTime - dt);
       if (distPlayer > 62) p.fleeing = false;
+    } else if (p.post) {
+      activity = p.post.sit ? 'sit' : 'none'; if (!p.post.sit) want = distPlayer < 3.6 ? Math.atan2(focusX - p.x, focusZ - p.z) : p.post.heading;
     } else if (p.stayTimer > 0) {
       p.stayTimer -= dt; activity = p.baseActivity;
       if (p.stayTimer <= 0) p.baseActivity = 'none';
@@ -3620,10 +3637,10 @@ export class Gta7GameEngine {
         v.angularVel = kin.angularVel;
         v.steerAngle = kin.steerAngle;
 
-        v.x = limitX(v.x + v.vx * dt, v.z);
+        v.x = limitX(v.x + v.vx * dt);
         v.z = limitZ(v.z + v.vz * dt);
 
-        const col = collideCar(this.layout.colliders, v);
+        const col = collideCar(v);
         if (col.hit) {
           v.x = col.x;
           v.z = col.z;
@@ -3742,10 +3759,10 @@ export class Gta7GameEngine {
         v.angularVel = kin.angularVel;
         v.steerAngle = kin.steerAngle;
 
-        v.x = limitX(v.x + v.vx * dt, v.z);
+        v.x = limitX(v.x + v.vx * dt);
         v.z = limitZ(v.z + v.vz * dt);
 
-        const col = collideCar(this.layout.colliders, v);
+        const col = collideCar(v);
         if (col.hit) {
           v.x = col.x;
           v.z = col.z;
@@ -3944,7 +3961,7 @@ export class Gta7GameEngine {
   }
 
   private hitWorld(x: number, z: number, r: number, vx = 0, vz = 0, y = 0): CircleCollisionResult {
-    return collideWorld(this.layout.colliders, x, z, r, vx, vz, y);
+    return collideWorld(x, z, r, vx, vz, y);
   }
 
   private resolveAllVehicleCollisions(_dt: number) {
@@ -3963,17 +3980,17 @@ export class Gta7GameEngine {
           const res = resolveVehicleOBBCollision(a, b);
           if (!res.hit) continue;
 
-          a.x = limitX(a.x, a.z);
+          a.x = limitX(a.x);
           a.z = limitZ(a.z);
-          b.x = limitX(b.x, b.z);
+          b.x = limitX(b.x);
           b.z = limitZ(b.z);
 
-          const colA = collideCar(this.layout.colliders, a);
+          const colA = collideCar(a);
           if (colA.hit) {
             a.x = colA.x;
             a.z = colA.z;
           }
-          const colB = collideCar(this.layout.colliders, b);
+          const colB = collideCar(b);
           if (colB.hit) {
             b.x = colB.x;
             b.z = colB.z;
@@ -4129,11 +4146,11 @@ export class Gta7GameEngine {
       v.rig.root.rotation.order = 'YXZ';
       v.rig.root.rotation.y = v.heading;
       const fx = Math.sin(v.heading) * v.halfL * 0.6, fz = Math.cos(v.heading) * v.halfL * 0.6;
-      const slope = v.grounded && Math.hypot(v.x - this.px, v.z - this.pz) < 160 ? -Math.atan2(groundHeightAt(v.x + fx, v.z + fz, v.y) - groundHeightAt(v.x - fx, v.z - fz, v.y), v.halfL * 1.2) : 0;
+      const slope = v.grounded && Math.hypot(v.x - this.px, v.z - this.pz) < 160 ? -Math.atan2(groundHeightAt(v.x + fx, v.z + fz) - groundHeightAt(v.x - fx, v.z - fz), v.halfL * 1.2) : 0;
       v.rig.root.rotation.x += (Math.max(-0.5, Math.min(0.5, slope)) - v.rig.root.rotation.x) * 0.25;
       v.rig.bodyGroup.rotation.x = v.bodyPitch + damageSag;
       v.rig.bodyGroup.rotation.z = v.bodyRoll + damageSag * 0.65;
-      const groundAtV = groundHeightAt(v.x, v.z, v.y);
+      const groundAtV = groundHeightAt(v.x, v.z);
       v.rig.contactShadow.position.y = Math.max(0.03, groundAtV - v.y + 0.03);
 
       if (v === this.activeVehicle) {
@@ -4230,7 +4247,7 @@ export class Gta7GameEngine {
       this.lastAnnouncedStars = 0;
       this.policeDispatchText = null;
       if (this.policeHeli) this.policeHeli.rig.root.visible = false;
-      this.showBanner('PURSUIT EVADED', '+$3,500 Clean Getaway Bonus', 'cyan', 3.0);
+      this.showBanner('PURSUIT EVADED', '+3,500 DH Clean Getaway Bonus', 'cyan', 3.0);
       this.sound.playChime('mission');
       this.saveProgress();
     }
@@ -4264,7 +4281,7 @@ export class Gta7GameEngine {
         this.stats.missionsCleared++;
         this.showBanner(
           'MISSION PASSED',
-          `${this.activeMission.title} · +$${reward.toLocaleString()}`,
+          `${this.activeMission.title} · +${reward.toLocaleString()} DH`,
           'gold',
           4.2
         );
@@ -4410,7 +4427,7 @@ export class Gta7GameEngine {
     const p = rig.eye(_eye), shake = this.camTrauma * this.camTrauma * 0.05;
     if (!v) {
       if (c?.low && this.peekK < 0.6) p.y = Math.max(p.y, Math.min(p.y + 0.4, this.py + c.top + 0.16));
-      p.y = Math.max(p.y, groundHeightAt(p.x, p.z, this.py) + 0.22, this.py < WATER_LEVEL ? WATER_LEVEL + 0.14 : -99);
+      p.y = Math.max(p.y, groundHeightAt(p.x, p.z) + 0.22);
       if (!seq && !c) { const k = clearFraction(this.px, p.y, this.pz, p.x + (p.x - this.px) * 0.8, p.y, p.z + (p.z - this.pz) * 0.8); if (k < 1) { const s = Math.max(0, k * 1.8 - 0.35); p.x = this.px + (p.x - this.px) * Math.min(1, s); p.z = this.pz + (p.z - this.pz) * Math.min(1, s); } }
     }
     const rx = -Math.cos(this.camYaw), rz = Math.sin(this.camYaw), side = v ? 0 : (this.pvx * rx + this.pvz * rz) * 0.0035, lean = c && this.peek === 'corner' ? Math.sign(this.peekStep.x * rx + this.peekStep.z * rz) * 0.1 * this.peekK : 0;
@@ -4446,7 +4463,7 @@ export class Gta7GameEngine {
     // first sideways to the shoulder, then back: neither step may go through a wall
     const s = Math.min(1, Math.max(0, clearFraction(P.x, P.y + high, P.z, P.x + rx * wide * 1.5, P.y + high, P.z + rz * wide * 1.5) * 1.5 - 0.25 / Math.max(0.3, Math.abs(wide)))), ox = P.x + rx * wide * s, oz = P.z + rz * wide * s, oy = P.y + high;
     let far = dist * Math.max(0.1, Math.min(1, clearFraction(ox, oy, oz, ox - dx * (dist + 0.3), oy - dy * (dist + 0.3), oz - dz * (dist + 0.3)) * ((dist + 0.3) / dist) - 0.3 / dist));
-    for (let i = 0; i < 3; i++) { const floor = groundHeightAt(ox - dx * far, oz - dz * far, oy) + 0.25; if (oy - dy * far >= floor) break; far = Math.max(0.35, dy > 0.01 ? Math.min(far, (oy - floor) / dy) : far * 0.7); }
+    for (let i = 0; i < 3; i++) { const floor = groundHeightAt(ox - dx * far, oz - dz * far) + 0.25; if (oy - dy * far >= floor) break; far = Math.max(0.35, dy > 0.01 ? Math.min(far, (oy - floor) / dy) : far * 0.7); }
     this.camFar += (far - this.camFar) * (far < this.camFar ? 1 - Math.exp(-30 * dt) : 1 - Math.exp(-6 * dt));
     const x = ox - dx * this.camFar, y = oy - dy * this.camFar, z = oz - dz * this.camFar;
     // just out of a car or respawned: glide over from where the camera was
@@ -4470,6 +4487,7 @@ export class Gta7GameEngine {
       if (near) {
         interactPrompt = near.kind === 'helicopter' ? `[E] Fly ${near.name}` : `[E] Drive ${near.name}`;
       }
+      const here = this.placeAction(); if (here && (here.kind !== 'locked' || !near)) interactPrompt = here.text;
     }
 
     // somewhere to hide, offered when it could matter
@@ -4477,9 +4495,9 @@ export class Gta7GameEngine {
     this.coverNear = wantsCover ? findCover(this.coverWorld, this.px, this.pz, Math.sin(this.camYaw), Math.cos(this.camYaw), 2.3) : null;
 
     let customsPrompt: string | null = null;
-    const nearCustoms = this.findNearestCustomsGarage(11.5);
+    const nearCustoms = this.findNearestGarage(11.5);
     if (nearCustoms) {
-      customsPrompt = `[B] ${nearCustoms.name} · Repair & Respray ($500)`;
+      customsPrompt = `[B] ${nearCustoms.name} · Repair & Respray (500 DH)`;
     }
 
     const blips: MinimapBlip[] = [];
@@ -4521,12 +4539,7 @@ export class Gta7GameEngine {
         });
       }
     }
-    for (const cg of CUSTOMS_GARAGES) {
-      blips.push({ x: cg.x, z: cg.z, kind: 'customs' });
-    }
-    for (const r of STUNT_RAMPS) {
-      blips.push({ x: r.x, z: r.z, kind: 'ramp' });
-    }
+    for (const g of garages()) blips.push({ x: g.x, z: g.z, kind: 'customs' });
     let missionDistanceM: number | null = null;
     if (this.activeMission && this.activeMission.checkpoints[this.checkpointIndex]) {
       const cp = this.activeMission.checkpoints[this.checkpointIndex];
@@ -4630,7 +4643,6 @@ export class Gta7GameEngine {
 
     if (this.envTexture) this.envTexture.dispose();
     if (this.composer) this.composer.dispose();
-    disposeRealismMaps();
     this.city?.dispose();
     setOujda(null);
     this.sound.dispose();

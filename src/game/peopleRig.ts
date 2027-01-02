@@ -7,6 +7,7 @@
  * Eyes, lids, jaw, lips and brows are animated in peopleDetail.ts, which also closes the hands around props.
  */
 import { WHEEL } from './cockpit';
+import { ownDepth } from './frame';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -302,7 +303,7 @@ function buildWeapons() {
     metal: new THREE.MeshStandardMaterial({ color: 0x2a2d33, metalness: 0.85, roughness: 0.34, name: 'gun_metal' }),
     dark: new THREE.MeshStandardMaterial({ color: 0x121316, metalness: 0.2, roughness: 0.7, name: 'gun_polymer' }),
     wood: new THREE.MeshStandardMaterial({ color: 0x5a3820, roughness: 0.6, name: 'gun_wood' }),
-    flash: new THREE.MeshBasicMaterial({ color: 0xffc46a, map: flare(), transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }),
+    flash: new THREE.MeshBasicMaterial({ color: 0xffc46a, map: flare(), transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }),
   };
   const m = weaponMats, box = (g: THREE.Group, w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material, rx = 0) => { const q = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); q.position.set(x, y, z); q.rotation.x = rx; q.castShadow = true; g.add(q); };
   const tube = (g: THREE.Group, r: number, l: number, y: number, z: number, mat: THREE.Material) => { const q = new THREE.Mesh(new THREE.CylinderGeometry(r, r, l, 10), mat); q.rotation.x = Math.PI / 2; q.position.set(0, y, z); q.castShadow = true; g.add(q); };
@@ -379,7 +380,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   const size = look.heightScale ?? (look.isProtagonist || look.isPolice || look.isSwat ? 1 : 0.96 + rnd(3) * 0.08);
 
   const guns = weaponMeshes(), gun = new THREE.Group(); gun.add(guns.pistol, guns.carbine, guns.shotgun, guns.flash);
-  loadGuns().then((r) => { for (const k of ['pistol', 'carbine', 'shotgun'] as const) { guns[k].clear(); guns[k].add(r[k].clone()); if (k === 'carbine') guns[k].add(redDot()); } }, () => { realGuns = null; });
+  loadGuns().then((r) => { for (const k of ['pistol', 'carbine', 'shotgun'] as const) { const lod = new THREE.LOD(), near = new THREE.Group(), far = new THREE.Group(); far.add(...guns[k].children); near.add(r[k].clone()); if (k === 'carbine') near.add(redDot()); lod.addLevel(near, 0); lod.addLevel(far, 7, 0.05); guns[k].add(lod); } }, () => { realGuns = null; });
   let weapon: WeaponId = 'unarmed', flashT = 0;
   kit ??= { phone: new THREE.BoxGeometry(0.068, 0.142, 0.009), phoneMat: new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.25, emissive: 0x6f9fd0, emissiveIntensity: 0.05 }), shade: new THREE.PlaneGeometry(1.05, 1.05), shadeMat: new THREE.MeshBasicMaterial({ map: contactShadowMap, transparent: true, opacity: 0.5, depthWrite: false, color: contactShadowMap ? 0xffffff : 0x000000 }) };
   const contactShadow = new THREE.Mesh(kit.shade, kit.shadeMat); contactShadow.rotation.x = -Math.PI / 2; contactShadow.position.y = 0.025; root.add(contactShadow);
@@ -409,7 +410,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     const eyeAt = new THREE.Vector3(), standsAt = new THREE.Vector3(), name = cast; let shown = -1;
     const show = (d: number) => { const k = d < quality.lod[0] ? 0 : d < quality.lod[1] ? 1 : 2; if (k !== shown) { shown = k; meshes.forEach((m, i) => { m.visible = i === k; }); } };
     for (const m of meshes) {
-      m.material = material; m.castShadow = castShadow && quality.shadow > 0; m.receiveShadow = true;
+      m.material = material; m.castShadow = castShadow && quality.shadow > 0; m.receiveShadow = true; ownDepth(m);
       m.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 1.7);
       // a lighter model takes over in the distance, a sharper texture up close
       m.onBeforeRender = (_r, _s, cam) => { const d = eyeAt.setFromMatrixPosition(cam.matrixWorld).distanceTo(standsAt.setFromMatrixPosition(root.matrixWorld));   // in a car `root.position` is relative to the seat

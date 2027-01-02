@@ -18,11 +18,8 @@ interface GraphicsDrawerProps {
 const CHOICES: QualityChoice[] = ['auto', 'low', 'medium', 'high'];
 
 const TOGGLES: { key: keyof Omit<GraphicsSettings, 'exposure'>; label: string; desc: string }[] = [
-  { key: 'interiorMapping', label: '3D Interior Mapping', desc: 'Parallax virtual rooms inside skyscrapers' },
-  { key: 'wetRoad', label: 'Wet Roughness Puddles', desc: 'Mirror-smooth puddle specular map' },
-  { key: 'planarReflections', label: 'Planar Reflections', desc: 'Real-time mirror pools & wet boulevard' },
-  { key: 'volumetricLight', label: 'Volumetric Light', desc: 'Sun god rays, chandeliers & beams' },
-  { key: 'bloom', label: 'Unreal Emissive Bloom', desc: 'LED headlights, neon & chandeliers' },
+  { key: 'volumetricLight', label: 'Volumetric Light', desc: 'Headlight beams in the haze' },
+  { key: 'bloom', label: 'Unreal Emissive Bloom', desc: 'Headlights, signs & street lamps' },
   { key: 'dof', label: 'Cinema Depth of Field', desc: 'Optical background bokeh focus' },
   { key: 'motionBlur', label: 'Speed Motion Blur', desc: 'Radial velocity blur while racing' },
 ];

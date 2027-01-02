@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { HudSnapshot } from '../game/types';
 import { MAP_BOUNDS, MapView, drawMap, drawRoute, routeColor } from '../game/mapDraw';
 import { oujda } from '../game/oujda/oujdaWorld';
-import { DISTRICTS } from '../game/worldData';
 
 interface CityMapProps {
   hud: HudSnapshot;
@@ -81,10 +80,8 @@ export function CityMap({ hud, onSetWaypoint }: CityMapProps) {
     };
     if (v.scale < 0.2) {
       label('OUJDA', 0, 2100, true);
-      label('SOLARIS BAY', -40, 0, true);
     } else {
       oujda?.places.forEach((p) => label(p.name, p.x, p.z, true));
-      DISTRICTS.forEach((d) => label(d.name, d.spawnX, d.spawnZ, true));
       if (v.scale > 0.35) oujda?.file.landmarks.forEach(([n, x, z]) => label(n, x, z, false));
     }
     if (v.scale > 1.1 && oujda) {
@@ -156,7 +153,7 @@ export function CityMap({ hud, onSetWaypoint }: CityMapProps) {
   const btn = 'w-11 h-11 grid place-items-center bg-[#0b0e14]/90 border border-white/20 text-white text-lg font-bold hover:bg-amber-500 hover:text-[#0b0e14] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400';
   return (
     <div className="mb-5 short:mb-3">
-      <div className="relative h-[300px] sm:h-[380px] short:!h-[max(160px,calc(100dvh-12.75rem))] border border-white/15 overflow-hidden bg-[#0e283b]">
+      <div className="relative h-[300px] sm:h-[380px] short:!h-[max(160px,calc(100dvh-12.75rem))] border border-white/15 overflow-hidden bg-[#232b2f]">
         <canvas
           ref={canvasRef}
           data-testid="city-map"

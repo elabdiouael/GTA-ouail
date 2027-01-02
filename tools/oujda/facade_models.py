@@ -4,11 +4,11 @@
 Upper-floor sheets are 3 bays x 3 storeys (9.6 x 9.3 m), street-level sheets 3 units x 1 storey (9.6 x 4 m).
 color = albedo x ambient occlusion ; normal = tangent normal ; mask = R tintable wall, G glass 1 / lit sign .5, B depth
 """
-import sys, math, os, random
+import sys, math, os, random, pickle, zlib
 import bpy, numpy as np, shapely
 from shapely.geometry import Polygon, box
 from shapely import affinity
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 WORK, PICS, OUT = sys.argv[1:4]; os.makedirs(OUT, exist_ok=True)
 W, B, F = 9.6, 3.2, 3.1; RES = 1024; ZLO, ZHI = -.8, .3
 UPPER = ["resid", "deco", "moor", "modern", "medina", "glass", "office", "side", "riad"]; STREET = ["shopA", "shopB", "shopC", "shopD", "shopE", "doors", "medinaG", "arcade"]; EXTRA = {"railing": 1.0, "clock": 9.6, "seats": .8}
@@ -190,129 +190,25 @@ AR = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
 SHOPS = [("Boulangerie El Baraka", "مخبزة البركة", (150, 40, 32)), ("Café Ziri", "مقهى زيري", (34, 66, 52)), ("Pharmacie Al Amal", "صيدلية الأمل", (20, 110, 74)), ("Téléboutique Oriental", "هواتف الشرق", (24, 70, 140)), ("Épicerie Lazaret", "مواد غذائية", (182, 116, 30)), ("Coiffure Salon", "صالون الحلاقة", (60, 34, 66)),
   ("Tissus Andalous", "الأثواب الأندلسية", (120, 26, 60)), ("Snack Angad", "سناك أنكاد", (190, 62, 28)), ("Librairie El Massira", "مكتبة المسيرة", (30, 58, 104)), ("Bijouterie Oujda", "مجوهرات وجدة", (48, 40, 32)), ("Pâtisserie Karane", "حلويات كران", (168, 92, 40)), ("Quincaillerie", "عقاقير", (66, 72, 78)),
   ("Épices du Souk", "عطارة السوق", (156, 72, 28)), ("Babouches & Cuir", "بلغة وجلد", (104, 62, 34)), ("Chaussures Sport", "أحذية رياضية", (26, 34, 48))]
-def sign(fr, ar, c):
-    fn = f"{OUT}/sign_{abs(hash((fr, c))) % 10 ** 9}.png"; im = Image.new("RGB", (1200, 280), c); d = ImageDraw.Draw(im); L = tuple(min(255, int(v * 1.25 + 16)) for v in c); d.rectangle([14, 14, 1185, 265], outline=(226, 196, 130), width=5)
-    for x0, x1, t, z in ((610, 1160, ar, 118), (40, 590, fr, 92)):
-        while ImageFont.truetype(AR, z).getlength(t) > x1 - x0: z -= 3
-        d.text(((x0 + x1) / 2, 140), t, font=ImageFont.truetype(AR, z), fill=(250, 240, 214), anchor="mm")
+def sign(fr, ar, c, ink=(250, 240, 214), style="board", w=1200, h=280):
+    """board: framed; letters: on a plain ground; neon: glowing; stack: Arabic above French"""
+    fn = f"{OUT}/sign_{zlib.crc32(repr((fr, c, ink, style, w, h)).encode())}.png"; im = Image.new("RGB", (w, h), c); d = ImageDraw.Draw(im)
+    if style == "board": d.rectangle([14, 14, w - 15, h - 15], outline=(226, 196, 130), width=5)
+    R = [(w * .51, w * .965, ar, h * .42, h * .5), (w * .035, w * .49, fr, h * .33, h * .5)] if style != "stack" else [(w * .05, w * .95, ar, h * .46, h * .30), (w * .05, w * .95, fr, h * .32, h * .74)]
+    for pas in range(2 if style in ("neon", "letters") else 1):
+        for x0, x1, t, z, y in R:
+            z = int(z)
+            while ImageFont.truetype(AR, z).getlength(t) > x1 - x0: z -= 3
+            q = ((x0 + x1) / 2, y); f = ImageFont.truetype(AR, z)
+            if style == "neon" and pas == 0: d.text(q, t, font=f, fill=tuple(int(v * .6 + u * .4) for v, u in zip(c, ink)), anchor="mm", stroke_width=12)
+            elif style == "letters" and pas == 0: d.text((q[0] + 5, q[1] + 6), t, font=f, fill=tuple(int(v * .55) for v in c), anchor="mm")
+            else: d.text(q, t, font=f, fill=ink, anchor="mm")
+        if style == "neon" and pas == 0: im = im.filter(ImageFilter.GaussianBlur(9)); d = ImageDraw.Draw(im)
     im.save(fn); return fn
-# --- what each shop sells, seen from the street. z is the front of the shelf; x0..x1, y0..y1 the back wall
 C3 = lambda c, k=1.0: "#%d,%d,%d" % tuple(int(max(0, min(255, v * k))) for v in c)
 def shelf(x0, x1, y, z, m="wood", d=.28): bx(m, x0, x1, y - .03, y, z - d, z + .02)
 def rows(x0, x1, y0, y1, n, z, m="wood"):
     for j in range(n): y = y0 + (y1 - y0) * j / n; shelf(x0, x1, y, z, m); yield j, y, (y1 - y0) / n
-def panel(x0, x1, y0, y1, z, m): bx(m, x0, x1, y0, y1, z - .30, z - .28)
-def bottle(x, y, h, c, z): r = h * .13; bev(c, x - r, x + r, y, y + h * .66, z - .14, z - .04, r * .5); bx(c, x - r * .38, x + r * .38, y + h * .62, y + h * .93, z - .11, z - .07); bx("#235,230,214", x - r * 1.01, x + r * 1.01, y + h * .2, y + h * .46, z - .05, z - .036); bx("#40,40,44", x - r * .45, x + r * .45, y + h * .93, y + h, z - .12, z - .06)
-def can(x, y, c, z, h=.13, r=.042): bev(c, x - r, x + r, y, y + h, z - .14, z - .03, .018); bx("#205,206,204", x - r, x + r, y + h, y + h + .010, z - .13, z - .04); bx("#238,232,214", x - r * .7, x + r * .7, y + h * .3, y + h * .62, z - .04, z - .027)
-def heap(x, y, w, c, z, n=3, r=.045):
-    for j in range(n):
-        m = max(1, int(w / (2 * r)) - j)
-        for i in range(m): cyl(C3(rng.choice(c), rng.uniform(.88, 1.1)), x + w / 2 + (i - (m - 1) / 2) * 2 * r, y + r + j * r * 1.6, r * .98, z - .2, z - .05 - j * .03, 10)
-def vitrine(x0, x1, z, fill, top=.95, m="alu"):
-    """glass counter lit from inside"""
-    bev(m, x0, x1, 0, .34, z - .5, z, .02); bx("#244,238,224", x0 + .03, x1 - .03, .34, top, z - .45, z - .43); [bx("alu", x0, x1, y, y + .012, z - .42, z - .02) for y in (.62,)]; fill(x0 + .06, x1 - .06, .345, z - .02); fill(x0 + .06, x1 - .06, .635, z - .05)
-    bev(m, x0 - .02, x1 + .02, top, top + .05, z - .5, z + .03, .012); [bx(m, x, x + .02, .34, top, z - .02, z) for x in (x0, x1 - .02)]
-def bread(x0, x1, y0, y1, z):
-    panel(x0, x1, y0, y1, z, "wood"); c = [(206, 146, 76), (188, 122, 58), (220, 168, 98)]
-    for j, y, h in rows(x0, x1, y0, y1, 4, z):
-        x = x0 + .08
-        while x < x1 - .12:
-            if j == 2: bev(C3(rng.choice(c)), x, x + .055, y, y + h * .84, z - .16, z - .05, .024); [bx("#236,202,146", x + .008, x + .047, y + h * t, y + h * t + .012, z - .05, z - .042) for t in (.2, .4, .6)]; x += .085
-            else: k = rng.choice(c); cyl(C3(k, .8), x + .12, y + .125, .125, z - .2, z - .10, 18); cyl(C3(k, 1.08), x + .12, y + .125, .10, z - .1, z - .075, 18); x += .22 if j % 2 else .27
-def cakes(x0, x1, y, z):
-    x = x0
-    while x < x1 - .1: c = rng.choice([((250, 240, 226), (196, 50, 70)), ((94, 52, 34), (240, 226, 200)), ((236, 180, 190), (250, 246, 240)), ((226, 178, 96), (150, 86, 40))]); w = rng.uniform(.10, .2); bev(C3(c[0]), x, x + w, y, y + .10, z - .3, z - .08, .012); bx(C3(c[1]), x, x + w, y + .045, y + .06, z - .082, z - .074); cyl(C3(c[1]), x + w / 2, y + .125, .024, z - .2, z - .1, 10); x += w + .03
-def pastry(x0, x1, y0, y1, z):
-    panel(x0, x1, y0, y1, z, "#238,222,196"); c = [(222, 164, 82), (196, 130, 60), (236, 196, 120), (168, 98, 44), (244, 232, 208)]
-    for j, y, h in rows(x0, x1, y0, y1, 4, z, "glassl"):
-        x = x0 + .05
-        while x < x1 - .3: w = rng.uniform(.30, .44); bx("#224,222,214", x, x + w, y, y + .02, z - .24, z - .03); heap(x + .02, y + .02, w - .04, [rng.choice(c)], z, 4 if j % 2 else 3, .037); x += w + .05
-def pharmacy(x0, x1, y0, y1, z):
-    panel(x0, x1, y0, y1, z, "white")
-    for j, y, h in rows(x0, x1, y0, y1, 6, z, "white"):
-        x = x0 + .02
-        while x < x1 - .07: w = rng.uniform(.06, .12); hh = h * rng.uniform(.45, .8); c = rng.choice([(40, 140, 96), (44, 106, 176), (214, 74, 60), (238, 168, 56), (92, 176, 190)]); n = rng.randint(1, 3); [(bx("#246,246,242", x + i * (w + .005), x + i * (w + .005) + w, y, y + hh, z - .2, z - .06), bx(C3(c), x + i * (w + .005), x + i * (w + .005) + w, y + hh * .12, y + hh * .42, z - .061, z - .054)) for i in range(n) if x + i * (w + .005) + w < x1]; x += n * (w + .005) + .012
-    cx, cy = (x0 + x1) / 2, y1 - .40; bx("#248,248,246", cx - .32, cx + .32, cy - .32, cy + .32, z - .06, z - .03); [bx("#16,160,84", cx - a, cx + a, cy - b, cy + b, z - .03, z) for a, b in ((.25, .085), (.085, .25))]
-def grocery(x0, x1, y0, y1, z):
-    f = x1 - .62; panel(x0, f, y0, y1, z, "#206,190,160"); c = [(200, 42, 40), (238, 178, 44), (32, 104, 60), (34, 84, 160), (236, 232, 220), (228, 110, 40), (120, 52, 34)]
-    for j, y, h in rows(x0, f, y0, y1, 5, z):
-        x = x0 + .05
-        while x < f - .08:
-            k = rng.choice(c); t = rng.random(); n = rng.randint(3, 6)
-            for i in range(n):
-                if x > f - .07: break
-                if t < .4: can(x, y, C3(k), z); (can(x, y + .145, C3(k), z), 0) if h > .30 else 0; x += .092
-                elif t < .7: bottle(x, y, h * .8, C3(k), z); x += .088
-                else: bev(C3(k), x - .035, x + .075, y, y + h * .72, z - .2, z - .05, .01); bx("#244,238,222", x - .01, x + .05, y + h * .3, y + h * .52, z - .05, z - .044); x += .122
-            x += .02
-    bev("white", f + .03, x1, .05, y1, z - .28, z + .05, .03); bx("#226,236,240", f + .09, x1 - .06, .35, y1 - .28, z + .03, z + .052); bx("#190,30,36", f + .05, x1 - .02, y1 - .24, y1 - .05, z + .05, z + .062)   # drinks fridge
-    for j in range(5):
-        y = .38 + j * .33; bx("alu", f + .09, x1 - .06, y - .015, y, z + .05, z + .075); [bottle(f + .14 + i * .085, y, .27, C3(c[(j * 2 + i // 2) % 7]), z + .12) for i in range(5)]
-def salon(x0, x1, y0, y1, z):
-    panel(x0, x1, .02, y1, z, "#232,222,214"); n = 2; w = (x1 - x0) / n
-    for i in range(n):
-        cx = x0 + (i + .5) * w; bev("brass", cx - .36, cx + .36, 1.12, 2.16, z - .28, z - .20, .03); bx("glassl", cx - .31, cx + .31, 1.17, 2.11, z - .2, z - .195); [cyl("light", cx + u, 1.25 + q * .2, .026, z - .2, z - .16, 10) for u in (-.335, .335) for q in range(5)]
-        bev("#242,240,236", cx - .5, cx + .5, .86, .93, z - .28, z + .04, .01); [bottle(cx - .42 + q * .08, .93, .2, C3(rng.choice([(196, 60, 96), (46, 130, 150), (232, 196, 120), (60, 50, 64)])), z + .02) for q in range(4)]
-        bev("#34,30,34", cx - .26, cx + .26, .72, 1.34, z + .10, z + .2, .06); bev("#46,40,44", cx - .30, cx + .30, .48, .66, z + .05, z + .34, .05); bx("steel", cx - .03, cx + .03, .1, .5, z + .15, z + .2); cyl("steel", cx, .06, .2, z + .1, z + .3, 20)
-def fabrics(x0, x1, y0, y1, z):
-    panel(x0, x1, y0, y1, z, "#120,84,58"); c = [(178, 32, 64), (224, 166, 42), (22, 110, 118), (110, 36, 110), (232, 226, 206), (28, 60, 130), (212, 92, 46), (40, 120, 70), (236, 150, 170)]; x = x0 + .05; m = y0 + (y1 - y0) * .44
-    while x < x1 - .07:                                      # bolts standing upright, folded cloth below
-        w = rng.uniform(.07, .10); k = rng.choice(c); h = rng.uniform(.62, .88); [bx(C3(k, .72 + .5 * math.sin(math.pi * (i + .5) / 5)), x + w * i / 5, x + w * (i + 1) / 5, m, m + h, z - .2, z - .16 + .10 * math.sin(math.pi * (i + .5) / 5)) for i in range(5)]; rng.random() < .5 and [bx("#232,200,110", x, x + w, m + h * t, m + h * t + .014, z - .06, z - .052) for t in (.12, .18, .8)]; x += w + .012
-    shelf(x0, x1, m, z); shelf(x0, x1, y0, z); x = x0 + .04
-    while x < x1 - .25:
-        y = y0
-        while y < m - .10: k = rng.choice(c); h = rng.uniform(.035, .06); bev(C3(k, rng.uniform(.8, 1.1)), x, x + .32, y, y + h, z - .25, z - .05, .014); y += h + .004
-        x += .36
-def snack(x0, x1, y0, y1, z):
-    bx("#240,238,230", x0, x1, .02, y1 + .1, z - .30, z - .28); [bx("#206,202,194", x0, x1, y, y + .008, z - .281, z - .276) for y in np.arange(.9, 1.75, .1)]; [bx("#206,202,194", x, x + .008, .9, 1.72, z - .281, z - .276) for x in np.arange(x0, x1, .15)]; bx("#30,26,24", x0 + .1, x1 - .1, 1.80, 2.42, z - .28, z - .22)
-    for i in range(6):                                       # illuminated menu
-        x = x0 + .17 + i * (x1 - x0 - .3) / 6; bx("#244,206,110", x, x + .32, 2.05, 2.37, z - .22, z - .21); cyl(C3(rng.choice([(196, 120, 50), (176, 64, 36), (226, 176, 84)])), x + .16, 2.2, .11, z - .21, z - .2, 16); cyl(C3((90, 140, 50)), x + .2, 2.23, .04, z - .2, z - .195, 8); [bx("#236,228,210", x, x + .3 - .08 * (q % 2), 1.99 - q * .055, 2.01 - q * .055, z - .22, z - .214) for q in range(3)]
-    cx = x0 + .55; bx("steel", cx - .28, cx + .28, .96, 1.72, z - .26, z - .12); ext("#150,84,44", Polygon([(cx - .07, 1.04), (cx + .07, 1.04), (cx + .17, 1.62), (cx - .17, 1.62)]), z - .1, z + .04); [bx("#186,112,58", cx - .09 - q * .016, cx + .09 + q * .016, 1.1 + q * .1, 1.13 + q * .1, z + .04, z + .05) for q in range(5)]
-    [bottle(x1 - .9 + i * .1, .99, .26, C3(((196, 30, 34), (238, 190, 40), (240, 236, 220), (60, 110, 50))[i % 4]), z) for i in range(7)]
-def jewels(x0, x1, y0, y1, z):
-    bx("#36,18,30", x0, x1, .02, y1 + .1, z - .30, z - .28); gold = ["#242,196,84", "#226,172,62", "#250,222,140"]; n = 5; w = (x1 - x0) / n
-    for i in range(n):
-        for y, h in ((1.58, .82), (.98, .52)):
-            cx = x0 + (i + .5) * w; bev("#78,22,40" if (i + (h > .6)) % 2 else "#238,228,210", cx - w * .43, cx + w * .43, y, y + h, z - .28, z - .2, .02)
-            if h > .6:
-                for r in (.09, .13, .17): q = shapely.Point(cx, y + h - .12).buffer(r, 16); ext(rng.choice(gold), affinity.scale(q.difference(q.buffer(-.014)), 1, 1.5).intersection(box(-9, -9, 99, y + h - .1)), z - .2, z - .18)
-                cyl(rng.choice(gold), cx, y + h * .43, .035, z - .2, z - .17, 12)
-            else: [cyl(rng.choice(gold), cx + u * .07, y + .1 + v * .11, .024, z - .2, z - .17, 10) for u in (-2, -1, 0, 1, 2) for v in range(4)]
-    [cyl("light", x0 + .2 + i * .36, 2.47, .05, z - .2, z - .1, 12) for i in range(7)]
-def hardware(x0, x1, y0, y1, z):
-    panel(x0, x1, .02, y1, z, "#196,160,112"); c = [(206, 44, 36), (36, 92, 160), (236, 176, 36), (44, 120, 74), (90, 94, 98)]
-    for i in range(13):
-        x = x0 + .1 + i * .19; k = C3(rng.choice(c)); h = rng.uniform(.28, .5); bx("wood" if i % 2 else k, x - .014, x + .014, 2.42 - h, 2.42, z - .28, z - .23); bev("steel" if i % 3 else "#70,72,76", x - .055, x + .055, 2.42 - h - .08, 2.42 - h, z - .28, z - .21, .01)
-    for i in range(6): cx = x0 + .25 + i * .42; q = shapely.Point(cx, 1.58); [ext(C3(c[(i + 1) % 5], .8 + .1 * r), q.buffer(.16 - r * .022).difference(q.buffer(.148 - r * .022)), z - .28, z - .2) for r in range(5)]
-    for j, y, h in rows(x0, x1, .42, 1.36, 2, z):
-        x = x0 + .12
-        while x < x1 - .1:
-            if j: [bev("#214,216,216", x - .08, x + .08, y + q * .19, y + q * .19 + .17, z - .24, z - .06, .02) or bx(C3(rng.choice(c)), x - .078, x + .078, y + .04 + q * .19, y + .12 + q * .19, z - .06, z - .052) for q in (0, 1)]; x += .185
-            else: k = rng.choice(c); ext(C3(k), Polygon([(x - .09, y), (x + .09, y), (x + .13, y + .27), (x - .13, y + .27)]), z - .24, z - .03); bx(C3(k, 1.2), x - .135, x + .135, y + .26, y + .285, z - .24, z - .02); x += .29
-def spices(x0, x1, y0, y1, z):
-    panel(x0, x1, y0, y1, z, "#134,96,62"); c = [(206, 84, 24), (230, 170, 30), (150, 40, 26), (116, 76, 36), (96, 116, 44), (236, 214, 160), (180, 110, 50)]
-    for j, y, h in rows(x0, x1, y0, y1, 5, z):
-        x = x0 + .09
-        while x < x1 - .05: k = rng.choice(c); bev(C3(k), x - .06, x + .06, y, y + h * .58, z - .2, z - .06, .02); bx("#214,206,188", x - .062, x + .062, y + h * .58, y + h * .66, z - .2, z - .055); bx("#244,236,214", x - .035, x + .035, y + h * .18, y + h * .38, z - .06, z - .052); x += .145
-def slippers(x0, x1, y0, y1, z):
-    panel(x0, x1, y0, y1, z, "#226,206,170"); c = [(232, 186, 40), (196, 40, 48), (238, 232, 216), (40, 92, 150), (150, 88, 44), (48, 44, 42), (60, 132, 88), (222, 120, 50), (204, 90, 140)]
-    for j in range(5):
-        y = y0 + .04 + j * (y1 - y0) / 5; bx("wood", x0, x1, y - .03, y - .012, z - .28, z - .2)
-        for i in range(11):
-            cx = x0 + .13 + i * .235; k = rng.choice(c)
-            for s in (-.05, .05): q = Polygon([(cx + s + .042 * math.sin(t) * (1 if t < 3.14 else 1), y + .15 - .13 * math.cos(t)) for t in np.linspace(0, 6.28, 17)[:-1]]).union(Polygon([(cx + s - .02, y + .25), (cx + s + .02, y + .25), (cx + s, y + .315)])); ext(C3(k), q, z - .28, z - .2); ext(C3(k, .5), affinity.scale(q.buffer(-.016), .9, .42, origin=(cx + s, y + .05)), z - .2, z - .197)
-def books(x0, x1, y0, y1, z):
-    panel(x0, x1, y0, y1, z, "#170,130,92"); c = [(150, 40, 40), (34, 60, 110), (40, 96, 70), (226, 210, 176), (196, 140, 50), (70, 50, 80), (210, 90, 50), (90, 130, 160)]
-    for j, y, h in rows(x0, x1, y0, y1, 5, z):
-        x = x0 + .02
-        while x < x1 - .05:
-            if j == 2 and rng.random() < .8: k = rng.choice(c); w = .17; bev(C3(k), x, x + w, y, y + h * .86, z - .1, z - .04, .006); bx("#244,238,222", x + .025, x + w - .025, y + h * .55, y + h * .72, z - .04, z - .035); bx(C3(rng.choice(c)), x + .03, x + w - .03, y + h * .12, y + h * .46, z - .04, z - .035); x += w + .03; continue
-            w = rng.uniform(.018, .045); hh = h * rng.uniform(.58, .84); k = rng.choice(c); bx(C3(k, rng.uniform(.75, 1.1)), x, x + w, y, y + hh, z - .2, z - .07 - rng.random() * .03); rng.random() < .6 and bx("#226,196,120", x, x + w, y + hh * .7, y + hh * .76, z - .07, z - .064); x += w + .002
-def cafe(x0, x1, y0, y1, z):
-    panel(x0, x1, .9, y1, z, "#78,50,36"); bx("zellige@.5", x0, x1, .9, 1.35, z - .28, z - .27)
-    for y in (1.62, 2.0): shelf(x0, x1, y, z); [bottle(x0 + .09 + i * .115, y, .28 if (i * 7) % 3 else .22, C3(rng.choice([(176, 60, 30), (60, 110, 60), (210, 150, 50), (230, 226, 210), (90, 50, 40)])), z) for i in range(21)]
-    bev("steel", x0 + .25, x0 + 1.15, 1.04, 1.46, z - .2, z + .06, .03); bx("#170,26,30", x0 + .3, x0 + 1.1, 1.32, 1.42, z + .06, z + .07); [bx("iron", x0 + .42 + i * .24, x0 + .48 + i * .24, 1.10, 1.22, z + .05, z + .14) for i in range(3)]; [cyl("white", x0 + .32 + i * .09, 1.5, .034, z - .15, z, 12) for i in range(9)]
-    [(ext("#206,210,210", Polygon([(x - .07, 1.04), (x + .07, 1.04), (x + .09, 1.14), (x + .05, 1.22), (x - .05, 1.22), (x - .09, 1.14)]), z - .15, z), ext("#206,210,210", Polygon([(x + .08, 1.1), (x + .17, 1.2), (x + .15, 1.21), (x + .07, 1.14)]), z - .1, z - .05), cyl("brass", x, 1.235, .018, z - .1, z - .04, 8)) for x in (x1 - .9, x1 - .55, x1 - .2)]
 def pottery(x0, x1, y0, y1, z):
     c = [(190, 92, 48), (30, 82, 150), (232, 224, 204), (40, 124, 92), (226, 166, 50)]
     for j, y, h in rows(x0, x1, y0, y1, 3, z):
@@ -321,7 +217,6 @@ def pottery(x0, x1, y0, y1, z):
             k = rng.choice(c)
             if j == 1: q = shapely.Point(x, y + .17); [ext(C3(col), q.buffer(r), z - .22 + i * .01, z - .20 + i * .01) for i, (r, col) in enumerate(((.16, k), (.125, c[2]), (.10, k), (.055, c[4])))]; x += .34
             else: ext(C3(k), Polygon([(x - .13, y + .05), (x + .13, y + .05), (x + .10, y), (x - .10, y)]), z - .25, z - .04); ext(C3(k, 1.1), Polygon([(x - .12, y + .06), (x + .12, y + .06), (x + .06, y + .16), (x + .02, y + .29), (x - .02, y + .29), (x - .06, y + .16)]), z - .22, z - .07); cyl(C3(k), x, y + .31, .026, z - .16, z - .11, 10); x += .31
-BACK = {0: bread, 1: cafe, 2: pharmacy, 4: grocery, 5: salon, 6: fabrics, 7: snack, 8: books, 9: jewels, 10: pastry, 11: hardware, 12: spices, 13: slippers}
 def crates(x0, x1):
     """fruit in boxes, tipped towards the street"""
     for j, (y, z) in enumerate(((.30, -.05), (.66, -.22))):
@@ -330,33 +225,85 @@ def crates(x0, x1):
 def sacks(x0, x1):
     c = [(206, 84, 24), (232, 176, 36), (150, 36, 24), (120, 80, 40), (100, 120, 46), (238, 216, 164)]; n = int((x1 - x0) / .36)
     for i in range(n): x = x0 + .18 + i * .36; bev("#196,172,128", x - .165, x + .165, 0, .46, -.4, -.03, .06); ext("#170,146,104", box(x - .175, .43, x + .175, .50), -.4, -.02); k = c[(i * 5 + 2) % 6]; [ext(C3(k, .86 + .07 * q), Polygon([(x - .16 + q * .02, .48), (x + .16 - q * .02, .48), (x + .012, .74 - q * .02), (x - .012, .74 - q * .02)]), -.3, -.16 + q * .03) for q in range(4)]
-def front(i, x0, x1):
-    if i == 4: crates(x0, x1 - .95)
-    elif i == 12: sacks(x0, x1 - .1)
-    elif i in (0, 10): vitrine(x0, x1 - .7, -.05, cakes)
-    elif i == 1:                                            # bar with stools
-        bev("wood", x0, x1 - .55, 0, .92, -.42, -.24, .02); bx("#58,38,28", x0 + .08, x1 - .63, .12, .8, -.24, -.225); bev("#66,40,26", x0 - .03, x1 - .5, .92, .99, -.5, -.18, .015); [(cyl("#150,34,34", x0 + .3 + q * .5, .62, .01, -.1, -.05, 8), bev("#150,34,34", x0 + .14 + q * .5, x0 + .46 + q * .5, .60, .67, -.2, -.02, .025), bx("steel", x0 + .285 + q * .5, x0 + .315 + q * .5, .04, .6, -.12, -.09), bx("steel", x0 + .17 + q * .5, x0 + .43 + q * .5, 0, .03, -.2, -.03)) for q in range(4)]
-    elif i == 7: vitrine(x0, x1 - .6, -.05, lambda a, b, y, z: heap(a, y, b - a, [(206, 60, 40), (110, 160, 60), (240, 220, 170), (196, 120, 60)], z, 2, .05), 1.0, "steel")
-    elif i == 9: vitrine(x0, x1 - .75, -.05, lambda a, b, y, z: [cyl("#240,196,90", a + .05 + q * .09, y + .07, .028, z - .2, z - .1, 10) for q in range(int((b - a) / .09))], .95, "brass")
-    elif i == 2: bev("white", x0, x1 - .7, 0, .95, -.4, -.1, .03); bx("#24,150,90", x0 + .1, x1 - .8, .42, .52, -.1, -.09)
-    elif i == 13: [bev(C3(rng.choice([(150, 88, 44), (112, 62, 32), (186, 120, 62)])), x0 + .1 + q * .42, x0 + .42 + q * .42, .05, .42, -.3, -.06, .07) for q in range(4)]
 def lantern(x, y, z=.12):
     bx("brass", x - .02, x + .02, y + .36, y + .5, 0, z + .02); ext("brass", Polygon([(x - .05, y + .36), (x + .05, y + .36), (x + .12, y + .26), (x - .12, y + .26)]), z - .1, z + .08); ext("light", box(x - .10, y, x + .10, y + .26), z - .08, z + .07); [bx("brass", x + u - .008, x + u + .008, y, y + .26, z + .06, z + .09) for u in (-.1, -.05, 0, .05, .1)]; bx("brass", x - .12, x + .12, y - .04, y, z - .1, z + .09)
+# ------------------------------------------------ fifteen shop fronts; behind each opening stands the room of the same number (rooms.py)
+ROOMS = ["bakery", "cafe", "pharmacy", "phones", "grocery", "barber", "fabrics", "snack", "library", "jeweller", "pastry", "hardware", "spices", "slippers", "shoes"]
+PANES, GAPS = [], {}                                          # glass for kit.py, and where one can walk in
+c3 = lambda *c: "#%d,%d,%d" % c
+def board(i, x0, x1, y0, y1, z=.14, c=None, ink=(250, 240, 214), style="board", frame=None, t=.03):
+    fr, ar, col = SHOPS[i]; c = c or col; bev(frame or c3(*c), x0, x1, y0, y1, 0, z, t); w = 1200; e = t + .01; g.add("sign:" + sign(fr, ar, c, ink, style, w, int(w * (y1 - y0 - 2 * e) / (x1 - x0 - 2 * e))), [(x0 + e, y0 + e, z + .003), (x1 - e, y0 + e, z + .003), (x1 - e, y1 - e, z + .003), (x0 + e, y1 - e, z + .003)], [(0, 1, 2, 3)])
+def opening(P, m="wall2", d=.12): HOLES.append(P); sides(m, P, -d, 0); q = P.bounds; bx("conc", q[0], q[2], 0, .165, -.14, -.008)
+def pane(x0, x1, y0, y1, z=-.06, fm="alu", t=.045, nx=1, ny=1):
+    """shop window: frame, and clear glass that only the near model shows"""
+    for k_ in range(nx + 1): x = x0 + (x1 - x0) * k_ / nx; bx(fm, max(x0, x - t / 2), min(x1, x + t / 2), y0, y1, z - .03, z + .03)
+    for k_ in range(ny + 1): y = y0 + (y1 - y0) * k_ / ny; bx(fm, x0, x1, max(y0, y - t / 2), min(y1, y + t / 2), z - .03, z + .03)
+    PANES.append((x0, x1, y0, y1, z))
+def base(x0, x1, h, m, z=.0, top="trim"): bx(m, x0, x1, 0, h, -.14, z + .02); bx(top, x0, x1, h, h + .04, -.16, z + .06)
+def doorframe(a, b, h, m="alu", t=.05, leaf=None):
+    """the door itself stands open, folded inwards"""
+    [bx(m, x - t / 2, x + t / 2, 0, h, -.10, .0) for x in (a, b)]; bx(m, a, b, h - .05, h, -.10, 0)
+    if leaf: bx(leaf, a + .03, a + .07, .02, h - .06, -.95, -.10) or bx("brass", a + .07, a + .10, .95, 1.2, -.90, -.86)
+def lampwall(x, y): bx("iron", x - .012, x + .012, y + .1, y + .14, 0, .2); cyl("iron", x, y + .02, .09, .1, .2, 10); bx("light", x - .05, x + .05, y - .02, y + .02, .1, .2)
+def spot(x, y, z=.3): bx("iron", x - .012, x + .012, y, y + .03, 0, z); bx("iron", x - .06, x + .06, y - .04, y + .03, z - .08, z); bx("light", x - .05, x + .05, y - .05, y - .04, z - .07, z - .01)
+def tiles(x0, x1, y0, y1, c, s=.16, z=.02):
+    nx, ny = max(1, round((x1 - x0) / s)), max(1, round((y1 - y0) / s)); bx("wall2", x0, x1, y0, y1, 0, z - .008)
+    for i in range(nx):
+        for j in range(ny): a, b = x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny; flat(C3(rng.choice(c) if isinstance(c, list) else c, rng.uniform(.9, 1.06)), box(a + .004, b + .004, a + (x1 - x0) / nx - .004, b + (y1 - y0) / ny - .004), z)
+def f_bakery(i, x):
+    P = box(x + .28, 0, x + 2.92, 2.62); opening(P, "wood"); [tiles(x + a, x + b, 0, 2.75, (236, 222, 188)) for a, b in ((.02, .26), (2.94, 3.18))]; bev("wood", x + .0, x + 3.2, 2.72, 3.5, 0, .10, .03); board(i, x + .2, x + 3.0, 2.82, 3.4, .12, (110, 66, 36), (250, 214, 130), "letters"); base(x + .28, x + 1.66, .9, "brown", top="wood"); [bx("wood", x + .34 + q * .44, x + .72 + q * .44, .12, .8, .02, .035) for q in range(3)]; pane(x + .3, x + 1.66, .94, 2.6, fm="wood", nx=2); doorframe(x + 1.7, x + 2.9, 2.6, "wood"); [spot(x + u, 3.56) for u in (.7, 1.6, 2.5)]; GAPS[i] = (1.74, 2.88)
+def f_cafe(i, x):
+    G = c3(30, 62, 48); P = box(x + .22, 0, x + 2.98, 2.66); opening(P, "green"); bx(G, x + .0, x + .22, 0, 2.66, 0, .074); bx(G, x + 2.98, x + 3.2, 0, 2.66, 0, .074); bx(G, x, x + 3.2, 2.66, 3.6, 0, .07); board(i, x + .25, x + 2.95, 2.8, 3.42, .1, (26, 54, 42), (238, 200, 110), "letters"); course(3.58, .12, .2, G, 2)
+    for a, b in ((.22, 1.02), (2.18, 2.98)): base(x + a, x + b, .62, G, top=G); bx(c3(44, 86, 66), x + a + .08, x + b - .08, .1, .52, .02, .035); pane(x + a, x + b, .66, 2.64, fm=G, nx=1, ny=3)
+    doorframe(x + 1.05, x + 2.15, 2.64, G); [lantern(x + u, 1.95, .16) for u in (.11, 3.09)]; GAPS[i] = (1.08, 2.12)
+def f_pharmacy(i, x):
+    P = box(x + .16, 0, x + 3.04, 2.7); opening(P, "white"); bx("white", x, x + .16, 0, 2.7, 0, .078); bx("white", x + 3.04, x + 3.2, 0, 2.7, 0, .078); bx("white", x, x + 3.2, 2.7, 3.7, 0, .08); bx(c3(16, 130, 74), x, x + 3.2, 2.7, 2.84, .08, .10); board(i, x + .2, x + 2.5, 2.94, 3.56, .095, (236, 240, 238), (14, 120, 68), "letters"); cx, cy = x + 2.82, 3.24; [bx("#40,220,120", cx - a, cx + a, cy - b, cy + b, .08, .16 + u_) for a, b, u_ in ((.24, .085, 0), (.085, .24, .004))]; [bx(c3(14, 110, 62), cx - a, cx + a, cy - b, cy + b, .07, .13 + u_) for a, b, u_ in ((.28, .125, 0), (.125, .28, .004))]
+    pane(x + .18, x + 1.58, .12, 2.68, nx=1); bx("alu", x + .18, x + 1.6, 0, .12, -.1, 0); doorframe(x + 1.62, x + 2.78, 2.68); pane(x + 2.8, x + 3.02, .12, 2.68); GAPS[i] = (1.66, 2.74)
+def f_phones(i, x):
+    P = box(x + .14, 0, x + 3.06, 2.5); opening(P, "alu"); bx(c3(24, 60, 130), x, x + .14, 0, 2.52, 0, .06); bx(c3(24, 60, 130), x + 3.06, x + 3.2, 0, 2.52, 0, .06); board(i, x + .02, x + 3.18, 2.52, 3.68, .26, (20, 76, 170), (255, 255, 255), "stack", t=.02); bx("light", x + .05, x + 3.15, 2.50, 2.53, .06, .24); doorframe(x + .36, x + 1.5, 2.48); pane(x + 1.54, x + 3.04, .5, 2.48, nx=2); base(x + 1.54, x + 3.04, .46, c3(24, 60, 130), top="alu")
+    [bx(c3(*c), x + a, x + a + .36, 1.0, 1.62, -.055, -.05) or bx("#250,250,250", x + a + .05, x + a + .31, 1.3, 1.5, -.05, -.046) for a, c in ((1.62, (230, 60, 50)), (2.62, (250, 190, 40)))]; GAPS[i] = (.4, 1.46)
+def f_grocery(i, x):
+    P = box(x + .2, 0, x + 3.0, 2.7); opening(P, "wall2"); bx("steel", x + .16, x + 3.04, 2.46, 2.72, -.1, .064); board(i, x + .08, x + 3.12, 2.86, 3.6, .08, (246, 190, 34), (190, 24, 28), "letters"); [bx("light", x + .1 + q * 2.96, x + .14 + q * 2.96, 2.9, 3.56, .08, .1) for q in (0, 1)]
+    crates(x + .24, x + .98); crates(x + 2.22, x + 2.98); [bx(c3(*c), x + u, x + u + .14, 1.0, 1.9, 0, .02) for u, c in ((.03, (200, 30, 36)), (3.03, (30, 90, 180)))]; GAPS[i] = (1.02, 2.18)
+def f_barber(i, x):
+    K_ = c3(34, 30, 30); P = box(x + .5, 0, x + 2.8, 2.5); opening(P, K_); [bx(K_, x + a, x + b, 0, 2.5, 0, .054) for a, b in ((.1, .5), (2.8, 3.1))]; bx(K_, x + .1, x + 3.1, 2.5, 3.5, 0, .05); [bx("wood", x + .1 + q * .12, x + .19 + q * .12, 2.6, 3.4, .05, .07) for q in range(25)]; board(i, x + .55, x + 2.65, 2.72, 3.28, .12, (26, 24, 26), (236, 226, 200), "letters", "brass"); base(x + .5, x + 1.72, .7, K_, top="wood"); pane(x + .5, x + 1.72, .74, 2.48, fm=K_); doorframe(x + 1.76, x + 2.76, 2.48, K_)
+    for q in range(14): bx(c3(*((210, 30, 36), (244, 244, 240), (30, 70, 160), (244, 244, 240))[q % 4]), x + .22, x + .36, 1.3 + q * .065, 1.365 + q * .065, .08, .22)
+    bev("steel", x + .2, x + .38, 1.2, 1.3, .05, .24, .02); bev("steel", x + .2, x + .38, 2.21, 2.31, .05, .24, .02); GAPS[i] = (1.8, 2.73)
+def f_fabrics(i, x):
+    P = shape(x + 1.6, 0, 2.3, 2.75, "seg"); opening(P, "stone", .2); surround(P, .26, "stone", .08); surround(P, .06, "smooth", .11); board(i, x + .3, x + 2.9, 3.06, 3.62, .09, (116, 22, 62), (250, 220, 170), "letters", "brass")
+    for s_, c in ((-1, [(178, 32, 64), (224, 166, 42)]), (1, [(22, 110, 118), (150, 60, 140)])):
+        a = x + 1.6 + s_ * 1.0; bx("wood", a - .2, a + .2, 2.06, 2.1, .1, .16)
+        for q in range(8): v = a - .2 + q * .05; bx(C3(c[q // 4], .75 + .4 * (q % 2)), v, v + .05, .5 + .1 * (q // 4), 2.07, .10 + .03 * (q % 2), .15 + .03 * (q % 2))
+    GAPS[i] = (.9, 2.3)
+def f_snack(i, x):
+    P = box(x + .24, 0, x + 2.96, 2.58); opening(P, "#170,30,30"); [tiles(x + a, x + b, 0, 2.6, (176, 34, 30), .12) for a, b in ((.02, .24), (2.96, 3.18))]; board(i, x + .05, x + 3.15, 2.72, 3.5, .2, (28, 22, 24), (255, 150, 50), "neon", "#40,34,34"); tiles(x + .24, x + 1.74, 0, .98, [(236, 232, 224), (176, 34, 30)], .12); bx("steel", x + .2, x + 1.76, .98, 1.04, -.24, .26); doorframe(x + 1.8, x + 2.94, 2.56); bx("alu", x + .24, x + 1.78, 2.2, 2.58, -.08, -.02)
+    [bx(c3(*c), x + .3 + q * .48, x + .72 + q * .48, 2.24, 2.54, -.02, .0) or cyl(c3(200, 130, 60), x + .51 + q * .48, 2.4, .1, .0, .01, 12) for q, c in enumerate(((244, 206, 110), (236, 120, 50), (244, 206, 110)))]; bx("light", x + .2, x + 3.0, 2.66, 2.7, .02, .18); GAPS[i] = (1.84, 2.9)
+def f_library(i, x):
+    P = box(x + .2, 0, x + 3.0, 2.6); opening(P, "blue"); [bx("blue", x + a, x + b, 0, 2.6, 0, .064) for a, b in ((.0, .2), (3.0, 3.2))]; bx("blue", x, x + 3.2, 2.6, 3.6, 0, .06); [bx("blue", x + a + .04, x + b - .04, .2, 2.4, .06, .08) for a, b in ((.0, .2), (3.0, 3.2))]; board(i, x + .2, x + 3.0, 2.76, 3.4, .1, (236, 226, 200), (28, 56, 104), "letters", "blue"); course(3.56, .12, .18, "blue", 2); base(x + .2, x + 1.7, .5, "blue", top="blue"); pane(x + .2, x + 1.7, .54, 2.58, fm="blue", nx=3, ny=3, t=.035); doorframe(x + 1.76, x + 2.96, 2.58, "blue"); GAPS[i] = (1.8, 2.92)
+def f_jeweller(i, x):
+    K_ = c3(28, 26, 30); P = box(x + .36, 0, x + 2.84, 2.5); opening(P, "brass"); tiles(x, x + .36, 0, 3.7, (34, 32, 36), .4, .05); tiles(x + 2.84, x + 3.2, 0, 3.7, (34, 32, 36), .4, .05); tiles(x + .36, x + 2.84, 2.5, 3.7, (34, 32, 36), .4, .05); board(i, x + .5, x + 2.7, 2.78, 3.4, .07, (30, 28, 32), (240, 196, 96), "letters", "brass"); bx("brass", x + .3, x + 2.9, 2.5, 2.56, .05, .09)
+    for a, b in ((.36, 1.0), (2.2, 2.84)): tiles(x + a, x + b, 0, .92, (40, 38, 42), .32, .02); pane(x + a, x + b, .94, 2.48, fm="brass", t=.03); bx("light", x + a + .05, x + b - .05, 2.42, 2.45, -.2, -.08)
+    doorframe(x + 1.04, x + 2.16, 2.48, "brass"); GAPS[i] = (1.07, 2.13)
+def f_pastry(i, x):
+    R_ = c3(226, 170, 176); P = box(x + .26, 0, x + 2.94, 2.6); opening(P, "white"); [bev("white", x + a, x + b, 0, 2.655, 0, .088, .03) for a, b in ((.04, .24), (2.96, 3.16))]; bx(R_, x, x + 3.2, 2.66, 3.66, 0, .06); board(i, x + .3, x + 2.9, 2.84, 3.5, .1, (250, 238, 230), (176, 74, 92), "letters", "brass"); [cyl(R_ if q % 2 else "white", x + .2 + q * .2, 2.64, .1, .06, .09, 12) for q in range(15)]; base(x + .26, x + 1.62, .66, R_, top="white"); pane(x + .26, x + 1.62, .7, 2.58, fm="white", nx=1, ny=1, t=.06); doorframe(x + 1.66, x + 2.9, 2.58, "white"); GAPS[i] = (1.7, 2.86)
+def f_hardware(i, x):
+    P = box(x + .22, 0, x + 2.98, 2.74); opening(P, "conc"); bx("steel", x + .22, x + 2.98, 2.1, 2.74, -.09, -.05); bx("iron", x + .22, x + 2.98, 2.06, 2.11, -.1, -.03); bx("conc", x, x + .2, 0, 3.7, 0, .05); bx("conc", x + 3.0, x + 3.2, 0, 3.7, 0, .05); board(i, x + .1, x + 3.1, 2.86, 3.56, .06, (70, 78, 84), (250, 204, 60), "letters", "iron"); [bev(c3(40, 96, 170), x + .25 + q * .3, x + .5 + q * .3, 0, .56, -.25, .0, .08) or bx("steel", x + .32 + q * .3, x + .43 + q * .3, .56, .66, -.17, -.08) for q in (0, 1)]
+    [bx("wood" if q % 2 else c3(200, 50, 40), x + 2.5 + q * .09, x + 2.53 + q * .09, .02, 1.5 + .12 * (q % 3), -.1 - .02 * q, -.07 - .02 * q) for q in range(5)]; GAPS[i] = (.9, 2.44)
+def f_spices(i, x):
+    P = shape(x + 1.6, 0, 2.5, 2.66, "point"); opening(P, "stone", .22); ext("zellige@.5", box(x + .02, 0, x + 3.18, 1.2).difference(grown(P, .05)), 0, .02); surround(P, .2, "stone", .06); bx("wood", x, x + 3.2, 3.5, 3.66, 0, .14); [cyl("wood", x + .2 + q * .4, 3.44, .05, 0, .2, 10) for q in range(8)]; board(i, x + .6, x + 2.6, 2.94, 3.34, .08, (120, 74, 40), (250, 222, 150), "letters", "wood"); sacks(x + .38, x + 1.12); sacks(x + 2.1, x + 2.84); lantern(x + .3, 2.0); lantern(x + 2.9, 2.0); GAPS[i] = (1.12, 2.08)
+def f_slippers(i, x):
+    P = shape(x + 1.6, 0, 1.9, 2.7, "horse"); opening(P, "smooth", .24); ext(c3(188, 98, 66), box(x + .0, 0, x + 3.2, 3.5).difference(P), 0, .03); surround(P, .12, "smooth", .09); board(i, x + .5, x + 2.7, 3.0, 3.44, .08, (96, 54, 30), (246, 214, 150), "letters", "wood")
+    for s_ in (-1, 1):                                       # the old door leaves, folded back and hung with slippers
+        a = x + 1.6 + s_ * 1.28; bx("door", a - .2, a + .2, .1, 2.3, .03, .08)
+        for r_ in range(6):
+            for q in (-1, 1): k_ = rng.choice([(232, 186, 40), (196, 40, 48), (238, 232, 216), (40, 92, 150), (60, 132, 88)]); cx, y = a + q * .09, .35 + r_ * .32; ext(C3(k_), Polygon([(cx - .05, y), (cx + .05, y), (cx + .06, y + .12), (cx, y + .24), (cx - .06, y + .12)]), .08, .12)
+    GAPS[i] = (1.06, 2.14)
+def f_shoes(i, x):
+    K_ = c3(46, 48, 52); P = box(x + .12, 0, x + 3.08, 2.74); opening(P, "black"); bx(K_, x, x + .12, 0, 2.74, 0, .078); bx(K_, x + 3.08, x + 3.2, 0, 2.74, 0, .078); bx(K_, x, x + 3.2, 2.74, 3.72, 0, .08); board(i, x + .4, x + 2.8, 2.98, 3.54, .13, (46, 48, 52), (255, 255, 255), "letters"); bx("#255,60,50", x + .05, x + 3.15, 2.8, 2.84, .08, .1); pane(x + .12, x + 1.02, .04, 2.72, fm="black", t=.03); pane(x + 2.18, x + 3.08, .04, 2.72, fm="black", t=.03); doorframe(x + 1.04, x + 2.16, 2.72, "black"); GAPS[i] = (1.08, 2.12)
+FRONTS = [f_bakery, f_cafe, f_pharmacy, f_phones, f_grocery, f_barber, f_fabrics, f_snack, f_library, f_jeweller, f_pastry, f_hardware, f_spices, f_slippers, f_shoes]
 def shop(k):
-    H = 4.0
-    for c in range(3):
-        fr, ar, col = SHOPS[(k * 3 + c) % 15]; i15 = (k * 3 + c) % 15; cx = (c + .5) * B; v = 4 if i15 in (1, 7) else 2 if i15 == 9 else (k + c) % 5; top = 2.72; P = shape(cx, .0, 2.72, top, "rect" if v != 3 else "seg"); q = P.bounds; HOLES.append(P); sides("stone" if v == 3 else "wall2", P, -.75, 0)
-        bev(f"#{col[0]},{col[1]},{col[2]}", cx - 1.46, cx + 1.46, 2.86, 3.52, 0, .14, .03); g.add("sign:" + sign(fr, ar, col), [(cx - 1.40, 2.90, .143), (cx + 1.40, 2.90, .143), (cx + 1.40, 3.48, .143), (cx - 1.40, 3.48, .143)], [(0, 1, 2, 3)]); [bx("iron", cx + u - .015, cx + u + .015, 3.50, 3.62, 0, .30) or bx("light", cx + u - .07, cx + u + .07, 3.50, 3.56, .22, .30) for u in (-.9, 0, .9)]
-        if v == 3: surround(P, .20, "stone", .07)
-        if v == 1:                                          # rolled-down shutter
-            n = 26; [g.add("steel", [(cx - 1.36, top * i / n, -.10), (cx + 1.36, top * i / n, -.10), (cx + 1.36, top * (i + .8) / n, -.075), (cx - 1.36, top * (i + .8) / n, -.075)], [(0, 1, 2, 3)]) for i in range(n)]; flat("dark", P, -.12); bx("iron", cx - .2, cx + .2, .10, .16, -.1, -.03); continue
-        flat("floor", box(q[0], 0, q[2], top), -.78); g.add("floor", [(q[0], .02, -.78), (q[2], .02, -.78), (q[2], .02, 0), (q[0], .02, 0)], [(0, 1, 2, 3)]); bx("light", cx - 1.1, cx + 1.1, top - .16, top - .10, -.6, -.45)
-        BACK[i15](q[0] + .05, q[2] - .05, .75 if i15 not in (2, 8, 13) else .5, 2.45, -.48); front(i15, q[0] + .10, q[2] - .10); [bx("steel", cx - 1.36, cx + 1.36, top - .06 * (i + 1), top - .06 * i - .008, -.12, -.09) for i in range(4)]
-        if v in (0, 2):                                     # glazed front with a door
-            fc = "alu" if v == 0 else "wood"; d = cx + .42 * (1 if c % 2 else -1); [bx(fc, x - .03, x + .03, .0, top - .24, -.10, -.02) for x in (q[0] + .03, q[2] - .03, d - .42, d + .42)]; bx(fc, q[0], q[2], top - .30, top - .24, -.10, -.02); bx(fc, d - .42, d + .42, 0, .22, -.09, -.03); bx("brass", d + .30, d + .33, .9, 1.35, -.02, .03)
-            for a, b in ((q[0], d - .42), (d + .42, q[2])): b - a > .2 and [bx("stone" if v == 2 else fc, a, b, 0, .52, -.12, -.01), bx(fc, a, b, .52, .57, -.13, .01)]
-    for x in (0, B, 2 * B): bev("stone" if k % 2 else "wall2", x - .17, x + .17, 0, 2.8, 0, .06, .015)
-    course(3.72, .26, .16, "trim", 3); finish(H)
+    for c in range(3): i = k * 3 + c; FRONTS[i](i, c * B)
+    finish(4.0)
 def leafdoor(P, m, z=-.18, stud=False):
     x0, y0, x1, y1 = P.bounds; flat(m, P, z); cx = (x0 + x1) / 2; ext("black", P.intersection(box(cx - .008, y0, cx + .008, y1)), z, z + .003); w = (x1 - x0) / 2
     for s in (0, 1):
@@ -371,7 +318,7 @@ def doors():
     P = shape(1.6, .12, 1.15, 2.55, "seg"); hole(P, .30, "smooth"); leafdoor(P.intersection(box(0, 0, 99, 2.2)), "door"); frame(P.intersection(box(0, 2.2, 99, 9)), -.18, "wood", 3, 1, .04, None, "glassl"); surround(P, .18, "stone", .07); bx("smooth", .85, 2.35, 0, .12, -.3, .28); lantern(2.62, 1.95)
     P = shape(4.8, 0, 2.55, 2.55); hole(P, .16); n = 20; [g.add("blue" if False else "steel", [(3.53, 2.55 * i / n, -.13), (6.07, 2.55 * i / n, -.13), (6.07, 2.55 * (i + .82) / n, -.10), (3.53, 2.55 * (i + .82) / n, -.10)], [(0, 1, 2, 3)]) for i in range(n)]; flat("dark", P, -.15); surround(P, .12, "wall2", .04)
     P = shape(8.0, 1.05, 1.4, 1.35); hole(P, .22); frame(P, -.19, "white", 2, 1, .055, "curtain"); bars(P, .05, .11); sill(8.0, 1.4, 1.05, "trim"); surround(P, .10, "wall2", .03, False); [louvre("green", *sorted((8 + s * .72, 8 + s * 1.38)), 1.05, 2.4) for s in (-1, 1)]
-    bev("white", 6.42, 6.72, 1.2, 1.7, 0, .10, .02); pipe(6.55, 1.7, 4, .015); pipe(3.15, 0, 4, .05); course(3.74, .24, .15, "trim", 3); finish(4)
+    bev("white", 6.42, 6.60, 1.25, 1.6, 0, .09, .02); pipe(6.51, 1.6, 4, .015); pipe(3.15, 0, 4, .05); course(3.74, .24, .15, "trim", 3); finish(4)
 def medinaG():
     for a, b in ((0, .55), (2.65, W)): zell(a, b, 0, 1.15, .02, 1.0); bx("trim", a, b, 1.15, 1.23, 0, .05)
     P = shape(1.6, 0, 1.45, 2.75, "horse"); hole(P, .42, "stone"); leafdoor(P, "door", -.34, True); q = grown(P, .30); ext("stone", box(.55, 0, 2.65, 3.2).difference(P), 0, .08); surround(P, .10, "smooth", .12); lantern(2.92, 1.9)
@@ -430,6 +377,25 @@ def material(name, mode):
     if src: L.new(src, mul.inputs[0])
     else: mul.inputs[0].default_value = lin(col)[:3]
     return m
+def rooms_behind(sc, name):
+    """the lit interiors stand behind the openings while the front is photographed"""
+    import rooms as Rm
+    data = pickle.load(open(f"{WORK}/rooms.pkl", "rb")); mats, _ = Rm.albedo(); k = "ABCDE".index(name[4]); obs = []
+    for c in range(3):
+        r = data[ROOMS[k * 3 + c]]; e = Rm.exposure(r); P = [[(x + c * B, y, z) for x, y, z in q] for q in r["P"]]; me = bpy.data.meshes.new("room"); n0 = np.cumsum([0] + [len(q) for q in P]); me.from_pydata([p for q in P for p in q], [], [tuple(range(a, a + len(q))) for a, q in zip(n0, P)]); code = np.array(r["K"]) & 31; idx = np.repeat(np.arange(len(P)), [len(q) for q in P]); m = code[idx]; col = Rm.tone(np.array(r["col"]), e, m == 22); col[m < 20] *= np.array(mats)[m[m < 20]]; a = me.color_attributes.new("col", "FLOAT_COLOR", "CORNER"); a.data.foreach_set("color", np.column_stack([np.clip(col, 0, .93), np.ones(len(col))]).astype("f4").ravel()); uv = me.uv_layers.new(name="UVMap"); uv.data.foreach_set("uv", np.array([u for q in r["UV"] for u in q], "f4").ravel()); me.materials.append(None); me.materials.append(None); me.polygons.foreach_set("material_index", (code == 20).astype("i4")); o = bpy.data.objects.new("room", me); sc.collection.objects.link(o); obs.append(me)
+    def setmode(mode):
+        ms = []
+        for pic in (0, 1):
+            m = bpy.data.materials.new("r"); m.use_nodes = True; N, L = m.node_tree.nodes, m.node_tree.links; N.clear(); out, em = N.new("ShaderNodeOutputMaterial"), N.new("ShaderNodeEmission"); L.new(em.outputs[0], out.inputs[0])
+            if mode == "color":
+                at = N.new("ShaderNodeAttribute"); at.attribute_name = "col"; src = at.outputs[0]
+                if pic: t = N.new("ShaderNodeTexImage"); t.image = bpy.data.images.load(f"{WORK}/goods.png", check_existing=True); u = N.new("ShaderNodeUVMap"); L.new(u.outputs[0], t.inputs[0]); k_ = N.new("ShaderNodeVectorMath"); k_.operation = "MULTIPLY"; L.new(t.outputs[0], k_.inputs[0]); L.new(src, k_.inputs[1]); src = k_.outputs[0]
+                L.new(src, em.inputs[0])
+            elif mode == "normal": em.inputs[0].default_value = (.5, .5, 1, 1)
+            else: geo, sx, mr, cc = (N.new("ShaderNode" + n_) for n_ in ("NewGeometry", "SeparateXYZ", "MapRange", "CombineColor")); L.new(geo.outputs["Position"], sx.inputs[0]); mr.inputs[1].default_value, mr.inputs[2].default_value = ZLO, ZHI; L.new(sx.outputs[2], mr.inputs[0]); cc.inputs[0].default_value = 0; cc.inputs[1].default_value = .5; L.new(mr.outputs[0], cc.inputs[2]); L.new(cc.outputs[0], em.inputs[0])
+            ms.append(m)
+        for me in obs: me.materials[0], me.materials[1] = ms
+    return setmode
 def bake(name):
     global g
     g = G(); HOLES.clear(); rng.seed(name); fn, H = SHEETS[name]; fn(); bpy.ops.wm.read_factory_settings(use_empty=True); sc = bpy.context.scene; me = bpy.data.meshes.new(name); V, Q, I = [], [], []; names = list(g.m)
@@ -442,10 +408,12 @@ def bake(name):
     for n in names: me.materials.append(None)
     for dx in (-W, 0, W):
         for dy in ((-H, 0, H) if name in UPPER else (0,)): o = bpy.data.objects.new("o", me); o.location = (dx, dy, 0); sc.collection.objects.link(o)
+    room = rooms_behind(sc, name) if name.startswith("shop") else None
     cam = bpy.data.cameras.new("c"); cam.type = "ORTHO"; cam.sensor_fit = "HORIZONTAL"; cam.ortho_scale = W; c = bpy.data.objects.new("c", cam); c.location = (W / 2, H / 2, 5); sc.collection.objects.link(c); sc.camera = c; r = sc.render; r.engine = "CYCLES"; r.resolution_x = r.resolution_y = RES; ax = W / H
     r.pixel_aspect_x, r.pixel_aspect_y = (ax, 1) if ax >= 1 else (1, 1 / ax); cy = sc.cycles; cy.device = "CPU"; cy.use_denoising = False; cy.max_bounces = 0; cy.pixel_filter_type = "BLACKMAN_HARRIS"; cy.filter_width = 1.2; r.film_transparent = False; sc.world = bpy.data.worlds.new("w"); sc.world.use_nodes = True; sc.world.node_tree.nodes["Background"].inputs[0].default_value = (0, 0, 0, 1); r.image_settings.file_format = "PNG"; r.image_settings.color_mode = "RGBA" if name in EXTRA else "RGB"; r.film_transparent = name in EXTRA
     for mode, spp in (("color", 24), ("normal", 6), ("mask", 6)):
         for i, n in enumerate(names): me.materials[i] = material(n, mode)
+        if room: room(mode)
         sc.view_settings.view_transform = "Standard" if mode == "color" else "Raw"; sc.view_settings.look = "None"; cy.samples = spp; r.filepath = f"{OUT}/{name}_{mode}.png"; bpy.ops.render.render(write_still=True)
     print("baked", name, len(Q))
 if __name__ == "__main__":

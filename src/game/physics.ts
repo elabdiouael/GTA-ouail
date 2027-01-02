@@ -1,4 +1,4 @@
-import { AABBCollider, HumanoidPose, LocomotionState } from './types';
+import { HumanoidPose, LocomotionState } from './types';
 
 export interface CircleCollisionResult {
   x: number;
@@ -7,77 +7,6 @@ export interface CircleCollisionResult {
   normalX: number;
   normalZ: number;
   impactSpeed: number;
-}
-
-export function resolveCircleAABB(
-  x: number,
-  z: number,
-  radius: number,
-  colliders: AABBCollider[],
-  vx = 0,
-  vz = 0,
-  currentY = 0
-): CircleCollisionResult {
-  let outX = x;
-  let outZ = z;
-  let hit = false;
-  let normalX = 0;
-  let normalZ = 0;
-  let maxImpact = 0;
-
-  for (let i = 0; i < colliders.length; i++) {
-    const c = colliders[i];
-    if (currentY > c.maxY + 0.5) continue; // Flying or vaulting over obstacle!
-
-    const closestX = Math.max(c.minX, Math.min(outX, c.maxX));
-    const closestZ = Math.max(c.minZ, Math.min(outZ, c.maxZ));
-    const dx = outX - closestX;
-    const dz = outZ - closestZ;
-    const distSq = dx * dx + dz * dz;
-
-    if (distSq < radius * radius) {
-      hit = true;
-      let nx = 0;
-      let nz = 0;
-      let overlap = 0;
-
-      if (distSq > 1e-8) {
-        const dist = Math.sqrt(distSq);
-        nx = dx / dist;
-        nz = dz / dist;
-        overlap = radius - dist;
-      } else {
-        const dLeft = Math.abs(outX - c.minX);
-        const dRight = Math.abs(c.maxX - outX);
-        const dTop = Math.abs(outZ - c.minZ);
-        const dBottom = Math.abs(c.maxZ - outZ);
-        const minPen = Math.min(dLeft, dRight, dTop, dBottom);
-        if (minPen === dLeft) {
-          nx = -1;
-          overlap = dLeft + radius;
-        } else if (minPen === dRight) {
-          nx = 1;
-          overlap = dRight + radius;
-        } else if (minPen === dTop) {
-          nz = -1;
-          overlap = dTop + radius;
-        } else {
-          nz = 1;
-          overlap = dBottom + radius;
-        }
-      }
-
-      outX += nx * overlap;
-      outZ += nz * overlap;
-      normalX = nx;
-      normalZ = nz;
-
-      const intoWall = -(vx * nx + vz * nz);
-      if (intoWall > maxImpact) maxImpact = intoWall;
-    }
-  }
-
-  return { x: outX, z: outZ, hit, normalX, normalZ, impactSpeed: maxImpact };
 }
 
 export interface PlayerLocomotionInput {
@@ -697,7 +626,7 @@ export interface PolicePursuitCommand {
 }
 
 /**
- * Multi-Unit Tactical SC-PD Pursuit AI:
+ * Multi-Unit Tactical Police Pursuit AI:
  * - 'pursuer': Paces behind or pulls alongside on an adjacent lane (never blindly rear-ends!)
  * - 'flanker': Leads ahead + wide lateral offset to box in at intersections
  * - 'interceptor': Aggressive PIT-position maneuver at 3+ stars (targets rear quarter panel!)
@@ -784,6 +713,12 @@ export interface WantedState {
   heat: number;
   cooldownTimer: number;
   spotted: boolean;
+}
+
+/** New clothes or a new phone number: one star is forgotten. */
+export function dropWantedStar(state: WantedState): WantedState {
+  const stars = Math.max(0, state.stars - 1);
+  return { ...state, stars, heat: Math.min(state.heat, [0, 84, 169, 279, 399][stars]) };
 }
 
 export function addWantedHeat(state: WantedState, heatDelta: number): WantedState {

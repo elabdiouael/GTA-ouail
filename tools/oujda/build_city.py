@@ -1,10 +1,10 @@
 """Blender (bpy) bake of the Oujda layout -> city_raw.glb  (run: python build_city.py <work dir>)
 
-Buildings, streets, ramparts and landmarks are generated per 264 m tile as two meshes:
-  c_<ix>_<iz>  walls, roofs, ground        d_<ix>_<iz>  balconies, awnings, roof clutter (streamed near the player)
+Buildings, streets, ramparts and landmarks are generated per 264 m tile (details: 132 m) as meshes:
+  c_<ix>_<iz>  walls, roofs, ground        d_<ix>_<iz>  balconies, awnings, street details (streamed near the player)        r_<ix>_<iz>  what stands on the roofs
 Attributes: UVMap = facade uv / 64, UV2 = (layer + .5) / 64, seed ; Color = wall tint (linear)
 """
-import sys, math, pickle, random
+import sys, math, os, pickle, random
 import numpy as np, shapely
 from shapely.geometry import Polygon, Point, LineString, box
 from shapely.strtree import STRtree
@@ -18,9 +18,9 @@ ALIAS = dict(blank="plaster", back="side", roof="terrace", grass="lawn", trim="p
 lin = lambda c: tuple(((v + .055) / 1.055) ** 2.4 if v > .04045 else v / 12.92 for v in c)
 class Buf:
     def __init__(s): s.v, s.uv, s.l, s.c, s.f = [], [], [], [], []
-bufs = {}
+bufs = {}; faces = []
 def buf(k, x, z):
-    key = (k, int(x // TILE), int(z // TILE))
+    t = TILE if k == "c" else TILE / 2; key = (k, int(x // t), int(z // t))      # details come in quarter blocks: less to draw around the player
     if key not in bufs: bufs[key] = Buf()
     return bufs[key]
 def quad(b, p, uv, layer, tint=W, seed=0.0):
@@ -43,6 +43,10 @@ def flat(b, P, y, layer, tint=W, s=6.0):
         if p.geom_type == "Polygon" and p.area > .05: tris(b, p, y, layer, tint, s)
 def wall(b, a, c, y0, y1, layer, tint, u0, u1, v0, v1, seed):
     """a->c so that a->c, seen from outside, runs left to right"""
+    li = LI[ALIAS.get(layer, layer)]; n = (u1 - u0) * 3
+    if li < 17:                                              # whole bays: the game puts the modelled windows here. Seeds 0-15 say so to the shader, 16-31 are walls that stay flat
+        r = v1 * 3 if li < 9 else 1; k = int(r + .02) if abs(n - round(n)) < .01 and n > .5 and abs(v0) < 1e-6 and math.dist(a, c) < 480 else 0; seed = (round(seed * 15) + (0 if k else 16)) / 31
+        if k: faces.append((a[0], a[1], c[0], c[1], y0, (y1 - y0) / r, k, li, round(u0 * 3) % 3, round(n), tint, round(seed * 31)))
     quad(b, [(a[0], y0, a[1]), (c[0], y0, c[1]), (c[0], y1, c[1]), (a[0], y1, a[1])], [(u0, v0), (u1, v0), (u1, v1), (u0, v1)], layer, tint, seed)
 def obox(b, cx, cz, w, d, yaw, y0, y1, layer, tint=W, top=None, s=3.2, seed=0.0, bottom=False, toptint=None):
     ux, uz = math.cos(yaw), math.sin(yaw); vx, vz = -uz, ux
@@ -51,10 +55,13 @@ def obox(b, cx, cz, w, d, yaw, y0, y1, layer, tint=W, top=None, s=3.2, seed=0.0,
         L = (w, d)[k % 2]; wall(b, P[k], P[(k + 1) % 4], y0, y1, layer, tint, 0, L / s, 0, (y1 - y0) / s, seed)
     quad(b, [(x, y1, z) for x, z in P], [(0, 0), (w / s, 0), (w / s, d / s), (0, d / s)], top or layer, toptint or tint, seed)
     if bottom: quad(b, [(x, y0, z) for x, z in P[::-1]], [(0, 0), (w / s, 0), (w / s, d / s), (0, d / s)], top or layer, tint, seed)
+_was = {}
+def count(what):
+    for k in 'cdr': t = sum(len(b_.v) for q_, b_ in bufs.items() if q_[0] == k); print('   verts', k, what, t - _was.get(k, 0)); _was[k] = t
 def slab(b, a, e, n, d, y0, y1, layer, tint):
     """ledge in front of wall a->e: front, top and underside only"""
     o = [(a[0] + n[0] * d, a[1] + n[1] * d), (e[0] + n[0] * d, e[1] + n[1] * d)]; L = math.dist(a, e) / 3; wall(b, o[0], o[1], y0, y1, layer, tint, 0, L, 0, .1, 0)
-    quad(b, [(o[0][0], y1, o[0][1]), (o[1][0], y1, o[1][1]), (e[0], y1, e[1]), (a[0], y1, a[1])], [(0, 0), (L, 0), (L, .2), (0, .2)], layer, tint)
+    if y0 < 3: quad(b, [(o[0][0], y1, o[0][1]), (o[1][0], y1, o[1][1]), (e[0], y1, e[1]), (a[0], y1, a[1])], [(0, 0), (L, 0), (L, .2), (0, .2)], layer, tint)      # nobody looks down on the others
     quad(b, [(a[0], y0, a[1]), (e[0], y0, e[1]), (o[1][0], y0, o[1][1]), (o[0][0], y0, o[0][1])], [(0, 0), (L, 0), (L, .2), (0, .2)], layer, tuple(v * .8 for v in tint))
 def cyl(b, cx, cz, r0, r1, y0, y1, layer, tint=W, n=10, cap=True, s=3.2, seed=0.0):
     P = lambda r, y: [(cx + r * math.cos(-2 * math.pi * i / n), y, cz + r * math.sin(-2 * math.pi * i / n)) for i in range(n)]
@@ -114,29 +121,48 @@ def minaret(b, x, z, w, h, yaw=0.0, tint=(1, .93, .80)):
     for i, r in enumerate((.34, .26, .18)): dome(b, x, z, r, h + 5 + i * .75, r, "trim", (.95, .72, .26), 8, 3); cyl(b, x, z, .05, r, h + 5 + i * .75 - r, h + 5 + i * .75, "trim", (.95, .72, .26), 8, False)
 
 # ------------------------------------------------------------------ ground
-road, land = D["road"], D["land"]; X0, Z0, X1, Z1 = D["full"]
-pave = land.difference(road).difference(D["lots"]).difference(D["green"]).difference(D["fields"]).difference(D["sand"])
+road, land = D["road"].simplify(.05), D["land"]; X0, Z0, X1, Z1 = D["full"]
+pave = land.difference(road)
+for k_ in ("lots", "green", "fields", "gpaths", "yards", "gravel", "ballast"): pave = pave.difference(D[k_])
+pave = pave.difference(shapely.union_all([g for g, _ in D["beds"]]))
 import itertools
 pave = pave.difference(D["stade"]["lot"])
 old = shapely.union_all([D["medina"].buffer(14)] + [g.buffer(w / 2 + 3) for g, w in D["ped"]] + [Point(x, z).buffer(62) for n, s_, x, z in D["places"] if n in ("Place du 16 Août", "Bab Sidi Abdelwahab", "Bab El Gharbi", "Gare d'Oujda")])
+# the pavement changes from street to street
+PAVEK = [("paving", (1, .97, .92), 5.0), ("paving", (1.0, .80, .70), 4.2), ("concrete", (.90, .87, .82), 4.0), ("paving", (.84, .87, .90), 5.6), ("cobble", (1, .92, .82), 4.0)]; zones_ = [[] for _ in PAVEK]
+for e in D["edges"]:
+    k_ = (0, 0, 1, 1, 2, 2, 3, 4)[sum(map(ord, e["name"] or "x" + str(int(e["g"].centroid.x // 90)))) * 7 % 8]
+    if k_: zones_[k_].append(e["g"].buffer(e["w"] / 2 + 5.5, quad_segs=2))
+PAVE = []; rest_ = pave.difference(old)
+for z_ in zones_[1:]: u_ = shapely.union_all(z_); PAVE.append(rest_.intersection(u_)); rest_ = rest_.difference(u_)
+PAVE.insert(0, rest_)
 for ix, iz in itertools.product(range(int(X0 // TILE), int(X1 // TILE) + 1), range(int(Z0 // TILE), int(Z1 // TILE) + 1)):
     q = box(ix * TILE, iz * TILE, (ix + 1) * TILE, (iz + 1) * TILE); cl = lambda g: g.intersection(q); mid = ((ix + .5) * TILE, (iz + .5) * TILE)
     if not land.intersects(q): continue
-    b = buf("c", *mid); flat(b, cl(road), 0, "asphalt", (1.0, .985, .96), 7); flat(b, cl(pave.difference(old)), .12, "paving", (1, .97, .92), 5.0); flat(b, cl(pave.intersection(old)), .12, "cobble", (1, .96, .90), 5.0); flat(b, cl(D["green"].difference(road)), .13, "grass", W, 5); flat(b, cl(D["fields"]), .10, "earth", (.82, .84, .74), 9); flat(b, cl(D["lots"]), .11, "earth", (.88, .84, .80), 7); flat(b, cl(D["sand"]), -.05, "earth", (1, .97, .88), 8)
-# beach slope into the sea, and the plain + Jbel Hamra hills around the playable area
-sh = [(x, z) for x, z in list(D["sand"].exterior.coords)] ; shore = sorted({(round(x, 2), round(z, 2)) for x, z in sh if any(abs(z - (640 + 16 * math.sin(x / 130) + 9 * math.sin(x / 47 + 1) + max(0, abs(x) - 900) * .12)) < .05 for _ in (0,))})
-for (xa, za), (xb, zb) in zip(shore, shore[1:]):
-    B = buf("c", (xa + xb) / 2, za); quad(B, [(xa, -.05, za), (xb, -.05, zb), (xb, -6.5, zb - 42), (xa, -6.5, za - 42)], [(xa / 8 % 32, 0), (xa / 8 % 32 + (xb - xa) / 8, 0), (xa / 8 % 32 + (xb - xa) / 8, 5.3), (xa / 8 % 32, 5.3)], "earth", (1, .95, .82))
+    b = buf("c", *mid); flat(b, cl(road), 0, "asphalt", (1.0, .985, .96), 7); [flat(b, cl(g_), .12, ly_, t_, s_) for g_, (ly_, t_, s_) in zip(PAVE, PAVEK)]; flat(b, cl(pave.intersection(old)), .12, "cobble", (1, .96, .90), 5.0); flat(b, cl(D["green"].difference(road)), .13, "grass", W, 5); flat(b, cl(D["fields"]), .10, "earth", (.82, .84, .74), 9); flat(b, cl(D["lots"]), .11, "earth", (.88, .84, .80), 7)
+    flat(b, cl(D["gpaths"]), .125, "paving", (1, .90, .76), 3); flat(b, cl(D["yards"]), .125, "concrete", (.92, .88, .80), 4); flat(b, cl(D["gravel"]), .105, "gravel", (.82, .78, .72), 5); flat(b, cl(D["ballast"]), .17, "gravel", (.62, .57, .52), 3)
+# the plain of Angad: strips of stubble, ploughed earth and barley
+cf = math.cos(.31); sf = math.sin(.31); np_ = 0; fr = random.Random(7); shapely.prepare(D["fields"])
+for i in range(-70, 70):
+    for j in range(-60, 60):
+        u, v = i * 74 + 20 * math.sin(j * 2.1), j * 52; c_ = lambda a, b_: ((X0 + X1) / 2 + cf * a - sf * b_, (Z0 + Z1) / 2 + sf * a + cf * b_); P_ = Polygon([c_(u, v), c_(u + 72, v), c_(u + 72, v + 50), c_(u, v + 50)])
+        if fr.random() < .35 or not D["fields"].intersects(P_): continue
+        P_ = P_ if D["fields"].contains(P_) else P_.intersection(D["fields"]).buffer(-.5)
+        if P_.is_empty or P_.area < 300: continue
+        ly, t = fr.choice([("lawn", (1.02, .92, .62)), ("dirt", (.78, .62, .48)), ("lawn", (.92, 1.0, .66)), ("dirt", (.94, .82, .64)), ("lawn", (1.18, .98, .60))]); np_ += 1
+        flat(buf("c", P_.centroid.x, P_.centroid.y), P_, .115, ly, t, 9)
+print("field plots", np_)
+# Jbel Hamra in the south, low hills on the other sides
 far = bufs[("c", 99, 99)] = Buf(); nz = np.random.default_rng(3); ph = nz.random((7, 4)) * 6.28
 def hill(x, z):
-    d = max(X0 - x, x - X1, z - Z1, 0); k = min(1, d / 1500); s_ = sum(math.sin(x / (170 + 90 * i) + ph[i][0]) * math.sin(z / (150 + 100 * i) + ph[i][1]) / (1 + i * .3) for i in range(7)) / 3
+    d = max(X0 - x, x - X1, z - Z1, Z0 - z, 0); k = min(1, d / 1500); s_ = sum(math.sin(x / (170 + 90 * i) + ph[i][0]) * math.sin(z / (150 + 100 * i) + ph[i][1]) / (1 + i * .3) for i in range(7)) / 3
     return .05 + k * k * (3 - 2 * k) * (34 + 40 * s_ + 120 * max(0, min(1, (z - 3900) / 1500)))
-G = 120.0; hx = np.arange(X0 - 38 * G, X1 + 38 * G + 1, (X1 - X0 + 76 * G) / 102); hz = np.concatenate([np.arange(700, Z1, (Z1 - 700) / 24), np.arange(Z1, Z1 + 34 * G, G)])
+G = 120.0; hx = np.arange(X0 - 38 * G, X1 + 38 * G + 1, (X1 - X0 + 76 * G) / 102); hz = np.concatenate([np.arange(Z0 - 30 * G, Z0, G), np.arange(Z0, Z1, (Z1 - Z0) / 26), np.arange(Z1, Z1 + 34 * G, G)])
 for i in range(len(hx) - 1):
     for j in range(len(hz) - 1):
         a, b_, c, d = hx[i], hx[i + 1], hz[j], hz[j + 1]
-        if a > X0 + 2 and b_ < X1 - 2 and d <= Z1 + 1: continue
-        t = (.62 + .04 * math.sin(i * 1.7) * math.sin(j * 1.3), .62, .50 + .02 * math.sin(i + j)); y_ = lambda x, z: hill(x, z) - (.35 if X0 - 50 < x < X1 + 50 and z < Z1 + 50 else 0)
+        if a > X0 + 2 and b_ < X1 - 2 and d <= Z1 + 1 and c >= Z0 - 1: continue
+        t = (.62 + .04 * math.sin(i * 1.7) * math.sin(j * 1.3), .62, .50 + .02 * math.sin(i + j)); y_ = lambda x, z: hill(x, z) - (.35 if X0 - 50 < x < X1 + 50 and Z0 - 50 < z < Z1 + 50 else 0)
         quad(far, [(a, y_(a, d), d), (b_, y_(b_, d), d), (b_, y_(b_, c), c), (a, y_(a, c), c)], [(0, 0), (8, 0), (8, 8), (0, 8)], "earth", t)
 big_roads = shapely.union_all([e["g"].buffer(e["w"] / 2 + 1.2) for e in D["edges"] if e["cls"] in ("trunk", "primary", "secondary")]); shapely.prepare(big_roads)
 KW, KH = .30, .16                                            # kerb stones: face, top and back edge
@@ -167,6 +193,24 @@ for e in D["edges"]:
         a, c = g.interpolate(d - 1), g.interpolate(d + 1); l = math.dist(a.coords[0], c.coords[0]) or 1; tx, tz = (c.x - a.x) / l, (c.y - a.y) / l; p = g.interpolate(d); paint(p.x, p.y, tx, tz, 3, .14)
         if e["cls"] in ("trunk", "primary") and e["w"] > 10:
             for s in (1, -1): paint(p.x - tz * s * (e["w"] / 2 - .55), p.y + tx * s * (e["w"] / 2 - .55), tx, tz, 7, .12)
+# iron in the road: manhole covers, gullies along the kerb, patched trenches
+mr_ = random.Random(21); nman = 0
+def lid(x, z, r0, y, t, n=10): quad(buf("d", x, z), [(x + r0 * math.cos(-6.2832 * i / n), y, z + r0 * math.sin(-6.2832 * i / n)) for i in range(n)], [(0, 0)] * n, "corrugated", t)
+for e in D["edges"]:
+    g, L = e["g"], e["g"].length
+    if L < 24: continue
+    for d in np.arange(mr_.uniform(8, 22), L - 8, 38 if e["w"] > 9 else 52):
+        a, c = g.interpolate(d), g.interpolate(d + .5); tx, tz = (c.x - a.x) * 2, (c.y - a.y) * 2; o = mr_.uniform(-.28, .28) * e["w"]; x, z = a.x - tz * o, a.y + tx * o; nman += 1
+        lid(x, z, .44, .010, (.50, .49, .47)); lid(x, z, .34, .014, (.17, .16, .155))
+        for sd in (1, -1):
+            o = (e["w"] / 2 - .26) * sd; a = g.interpolate(d + 5); x, z = a.x - tz * o, a.y + tx * o; yaw_ = math.atan2(tz, tx)
+            if road.contains(Point(x, z)) and Point(x, z).distance(road.boundary) < .9:
+                plate = lambda u_, w_, d_, y_, t_: quad(buf("d", x, z), [(x + tx * (u_ + i * w_ / 2) - tz * j * d_ / 2, y_, z + tz * (u_ + i * w_ / 2) + tx * j * d_ / 2) for i, j in ((-1, 1), (1, 1), (1, -1), (-1, -1))], [(0, 0)] * 4, "trim", t_)
+                plate(0, .72, .36, .010, (.16, .155, .15)); [plate((i - 1) * .2, .05, .34, .014, (.42, .40, .38)) for i in range(3)]
+        if mr_.random() < .30:
+            l_, w_ = mr_.uniform(2.5, 7), mr_.uniform(.7, 1.5); a = g.interpolate(min(L - 5, d + 12)); o = mr_.uniform(-.22, .22) * e["w"]; x, z = a.x - tz * o, a.y + tx * o; vx, vz = -tz, tx
+            quad(buf("d", x, z), [(x + tx * i * l_ / 2 + vx * j * w_ / 2, .006, z + tz * i * l_ / 2 + vz * j * w_ / 2) for i, j in ((-1, 1), (1, 1), (1, -1), (-1, -1))], [(0, 0)] * 4, "asphalt", mr_.choice([(.62, .61, .60), (.74, .73, .71), (1.18, 1.15, 1.10)]))
+print("manholes", nman); count("ground")
 et = STRtree([e["g"] for e in D["edges"]]); zeb = []
 for x, z in D["cross"] + [(n[0], n[1]) for n in D["signals"]]:
     p = Point(x, z); i = et.nearest(p); e = D["edges"][i]
@@ -192,8 +236,10 @@ def hit(d):
 near, far, inn = hit(.45), hit(3.2), hit(-.2)
 print("outside check", (np.array([shapely.contains_xy(P[o], *(m + n * .1)) for o, m, n in zip(own[:3000], mid, nor)])).mean())
 droad = shapely.distance(shapely.points(mid), road)
-TINT = [(.93, .86, .73), (.90, .77, .58), (.84, .62, .46), (.95, .93, .88), (.74, .44, .33), (.88, .71, .57), (.80, .69, .54), (.93, .83, .64), (.80, .80, .77), (.78, .50, .37), (.91, .80, .69), (.86, .66, .44)]
-TMED = [(.74, .43, .32), (.80, .53, .38), (.88, .74, .56), (.94, .91, .85), (.70, .40, .30), (.85, .64, .46), (.90, .82, .68)]
+TINT = [(.98, .93, .82), (.97, .90, .73), (.98, .96, .91), (.97, .84, .60), (.97, .89, .70), (.95, .76, .56), (.98, .88, .58), (.93, .70, .54), (.97, .80, .71), (.90, .92, .82), (.98, .92, .79), (.95, .84, .64), (.84, .90, .93), (.96, .74, .50), (.99, .97, .93), (.98, .90, .74)]
+TMED = [(.96, .74, .55), (.97, .84, .62), (.98, .88, .71), (.98, .96, .92), (.93, .66, .48), (.96, .78, .57), (.98, .91, .77), (.98, .97, .95), (.78, .88, .93)]
+# canvas blinds by kind of shop (numbers as in facade_models.ROOMS): colour, stripe
+AWN = {0: ((.48, .26, .14), (.90, .82, .66)), 1: ((.10, .28, .20), None), 4: ((.72, .14, .12), (.92, .90, .86)), 8: ((.13, .30, .52), None), 10: ((.84, .52, .56), (.95, .92, .88)), 11: ((.86, .66, .16), None)}
 STY = dict(centre=(("deco", 34), ("resid", 20), ("moor", 14), ("modern", 14), ("office", 8), ("riad", 10)), medina=(("medina", 48), ("riad", 38), ("moor", 14)), o=(("resid", 38), ("modern", 20), ("riad", 22), ("deco", 8), ("moor", 8), ("medina", 4)))
 def pick(o, r):
     t = r.random() * sum(w for _, w in o)
@@ -201,6 +247,7 @@ def pick(o, r):
         t -= w
         if t <= 0: return k
     return k
+BRICK = (.64, .74, .80)                                       # the scan is a very red brick, Oujda's hollow bricks are pale orange
 sty = []
 for b in bld:
     r = random.Random(b["seed"]); a = b["p"].area; n = b["name"]; z = b["zone"]; st = pick(STY.get(z, STY["o"]), r); tint = r.choice(TMED if z == "medina" else TINT); g = None
@@ -210,7 +257,7 @@ for b in bld:
     elif b["h"] > 19 and a > 260 and z != "medina" and r.random() < .5: st, g = r.choice(["glass", "office", "modern"]), r.choice(["arcade", "shop"])
     if st == "glass": tint = (1, 1, 1)
     sty.append((st, tint, g, r))
-nb = 0
+nb = nover = 0; acs, jut = [], {}
 for k, (i, a, e, L) in enumerate(rows):
     b = bld[i]; st, tint, g, r = sty[i]; h = b["h"]; nh = H[near[k]] if near[k] >= 0 else 0
     if nh >= h - .2: continue
@@ -218,33 +265,85 @@ for k, (i, a, e, L) in enumerate(rows):
     m, n = mid[k], nor[k]; B = buf("c", *b["p"].centroid.coords[0]); seed = (b["seed"] % 997) / 997
     street = far[k] < 0 and near[k] < 0 and droad[k] < 13; med = b["zone"] == "medina"; open_ = far[k] < 0 and near[k] < 0
     bays = max(1, round(L / BAY)); u0 = (b["seed"] + k * 7) % 3; u1 = u0 + (bays if L > 1.9 else L / BAY); u0, u1 = u0 / 3, u1 / 3; top = h - .9; fl = round((top - 4) / 3.1)
-    if nh > 0: wall(B, a, e, max(0, nh - 1), h, "blank", tint, u0, u0 + L / UP, nh / UP, h / UP, seed); continue
+    raw_ = b["seed"] % 10; bare, bt = ("blank", tint) if b["mosque"] or raw_ < 6 or L < 1.2 else ("brick", BRICK) if raw_ < 7 else ("roughcast", tuple(.45 * v + .55 * w_ for v, w_ in zip(tint, (.88, .85, .79))))
+    if nh > 0: wall(B, a, e, max(0, nh - 1), h, bare, bt, u0, u0 + L / UP, nh / UP, h / UP, seed); continue
     fancy = L > 1.9 and (street or (med and open_) or b["mosque"] or st in ("glass", "office"))
     if not fancy:
         ly = "blank" if (L < 3.4 or (k * 2654435761 >> 7) % 5 < 1) else "back"
-        if ly == "back" and fl > 0: wall(B, a, e, 0, 4, "blank", tint, u0, u1, .1, .1 + 4 / UP, seed); wall(B, a, e, 4, h, "back", tint, u0, u1, 0, (h - 4) / UP, seed)
-        else: wall(B, a, e, 0, h, "blank", tint, u0, u0 + L / UP, 0, h / UP, seed)
+        if ly == "back" and fl > 0: wall(B, a, e, 0, 4, bare, bt, u0, u1, .1, .1 + 4 / UP, seed); wall(B, a, e, 4, h, "back", tint if bare == "blank" else tuple(v * .5 + w_ * .5 for v, w_ in zip(tint, bt)), u0, u1, 0, (h - 4) / UP, seed)
+        else: wall(B, a, e, 0, h, bare, bt, u0, u0 + L / UP, 0, h / UP, seed)
+        if L > 3.6 and fl > 0 and droad[k] < 46 and bare != "blank":      # slabs and columns of the concrete frame
+            Dt = buf("d", *b["p"].centroid.coords[0]); tx, tz = (e[0] - a[0]) / L, (e[1] - a[1]) / L; ct = (.80, .77, .72); [wall(Dt, (a[0] + n[0] * .025, a[1] + n[1] * .025), (e[0] + n[0] * .025, e[1] + n[1] * .025), y_, y_ + .26, "concrete", ct, 0, .1, 0, 1, 0) for y_ in [3.86 + 3.1 * f for f in range(fl + 1)] if y_ < h - .3]; nc = max(2, round(L / 4.4) + 1)
+            for j_ in range(nc): t = .14 + (L - .28) * j_ / (nc - 1); wall(Dt, (a[0] + tx * (t - .14) + n[0] * .024, a[1] + tz * (t - .14) + n[1] * .024), (a[0] + tx * (t + .14) + n[0] * .024, a[1] + tz * (t + .14) + n[1] * .024), 0, h, "concrete", ct, 0, .1, 0, 1, 0)
+        elif L > 5 and fl > 0 and droad[k] < 46 and raw_ % 3 == 0:
+            Dt = buf("d", *b["p"].centroid.coords[0]); tx, tz = (e[0] - a[0]) / L, (e[1] - a[1]) / L; t = L * (.2 + .06 * raw_); cyl(Dt, a[0] + tx * t + n[0] * .08, a[1] + tz * t + n[1] * .08, .055, .055, 0, h - .6, "trim", (.66, .62, .56), 5, False); cyl(Dt, a[0] + tx * (t + .3) + n[0] * .07, a[1] + tz * (t + .3) + n[1] * .07, .035, .035, 0, h - 2.2, "trim", (.60, .58, .55), 4, False)
+        if L > 4 and fl > 0 and droad[k] < 40 and raw_ % 2: acs.append((m[0] + n[0] * .22, 4.3 + 3.1 * (b["seed"] % max(1, fl)), m[1] + n[1] * .22, math.atan2(n[0], n[1])))
         continue
     big = b["zone"] in ("centre", "Boulevard Mohammed V", "Place du 16 Août", "Place Jeddah", "Souk El Fellah")
     gk = g if g and g != "shop" else None
     if not gk:
         q = ((b["seed"] >> 3) + k * 31) % 100 / 100; shop = g == "shop" or q < (.36 if med else .82 if big else .34)
         gk = "shop" + "ABCDE"[(b["seed"] + k * 3) % 5] if shop and L > 2.4 else ("medinaG" if med else "doors")
-    wall(B, a, e, 0, 4, gk, W if gk.startswith("shop") else tint, u0, u1, 0, 1, seed)
-    if fl > 0: wall(B, a, e, 4, top, st, tint, u0, u1, 0, fl / 3, seed)
-    wall(B, a, e, top, h, "trim", tuple(min(1, v * 1.03) for v in tint), 0, L / 3, 0, .3, 0)
+    if gk in ("arcade", "glass", "office") or L < 2.2: wall(B, a, e, 0, 4, gk if L > 2.2 else bare, tint, u0, u1, 0, 1, seed); units = []
+    else:                                                    # every unit of the ground floor is something else: shops of fifteen kinds, front doors, garages, windows
+        rs = random.Random(b["seed"] * 31 + k); trade = gk.startswith("shop"); own_ = "medinaG" if med else "doors"; units = []; last = []; door = rs.randrange(bays) if not trade or rs.random() < .45 else -1
+        for q in range(bays):
+            if q == door: it = (own_, 0)
+            elif trade and rs.random() < (.9 if big or g == "shop" else .8):
+                i15 = rs.choice([v for v in ((0, 1, 4, 6, 9, 10, 12, 12, 13, 13, 5) if med else range(15)) if v not in last]); last = (last + [i15])[-4:]; it = ("shop" + "ABCDE"[i15 // 3], i15 % 3)
+            else: it = (own_, rs.choice((1, 2, 2) if not trade else (1, 1, 0)) if not med or rs.random() < .8 else 1)
+            units.append(it); t0, t1 = q / bays, (q + 1) / bays; wall(B, (a[0] + (e[0] - a[0]) * t0, a[1] + (e[1] - a[1]) * t0), (a[0] + (e[0] - a[0]) * t1, a[1] + (e[1] - a[1]) * t1), 0, 4, it[0], tint, it[1] / 3, (it[1] + 1) / 3, 0, 1, seed)
+    tx, tz = (e[0] - a[0]) / L, (e[1] - a[1]) / L; over = .9 if fl > 0 and 4.2 < L < 30 and st in ("resid", "moor", "modern", "deco", "riad", "medina") and not b["mosque"] and 1.2 < droad[k] + .2 and (b["seed"] >> 4) % 10 < (4 if med else 6) else 0
+    if med: over *= .6
+    base_a, base_e = a, e
+    if over:
+        q = .28; ways = [(0, bays)] if bays < 3 else [(0, bays), (0, bays - 1), (1, bays), (1, bays - 1)] + ([(0, bays // 2), (bays - bays // 2, bays)] if bays > 4 else []); f0, f1 = ways[(b["seed"] >> 10) % len(ways)]; on = lambda t: (a[0] + tx * t, a[1] + tz * t); F0, F1 = on(L * f0 / bays), on(L * f1 / bays)
+        P0, P1 = (F0[0] + tx * q, F0[1] + tz * q), (F1[0] - tx * q, F1[1] - tz * q); Q0, Q1 = (P0[0] + n[0] * over, P0[1] + n[1] * over), (P1[0] + n[0] * over, P1[1] + n[1] * over); ta = h - .06; nover += 1
+        # never into the house across the lane or round the corner
+        if len(tr.query(LineString([(Q0[0] + n[0] * .5, Q0[1] + n[1] * .5), (Q1[0] + n[0] * .5, Q1[1] + n[1] * .5)]), predicate="intersects")): over = 0; nover -= 1
+    if over:
+        lt = tuple(min(1, v * 1.03) for v in tint); wall(B, F0, P0, 4, h, "trim", tint, 0, .1, 0, 1, 0); wall(B, P1, F1, 4, h, "trim", tint, 0, .1, 0, 1, 0); flush = []
+        for g0, g1 in ((0, f0), (f1, bays)):                 # the bays that stay back
+            if g1 > g0: G0, G1 = on(L * g0 / bays), on(L * g1 / bays); wall(B, G0, G1, 4, top, st, tint, u0 + g0 / 3, u0 + g1 / 3, 0, fl / 3, seed); wall(B, G0, G1, top, h, "trim", lt, 0, 1, 0, .3, 0); flush.append((G0, G1))
+        bays0, bays, u0, u1 = bays, f1 - f0, u0 + f0 / 3, u0 + f1 / 3
+        wall(B, Q0, Q1, 4, top, st, tint, u0, u1, 0, fl / 3, seed); wall(B, Q0, Q1, top, h, "trim", lt, 0, L / 3, 0, .3, 0); wall(B, P0, Q0, 4, h, "blank", tint, 0, .1, 0, 1, seed); wall(B, Q1, P1, 4, h, "blank", tint, 0, .1, 0, 1, seed)
+        quad(B, [(P0[0], 4, P0[1]), (P1[0], 4, P1[1]), (Q1[0], 4, Q1[1]), (Q0[0], 4, Q0[1])], [(0, 0)] * 4, "trim", tuple(v * .86 for v in tint)); quad(B, [(Q0[0], ta, Q0[1]), (Q1[0], ta, Q1[1]), (P1[0], ta, P1[1]), (P0[0], ta, P0[1])], [(0, 0)] * 4, "terrace", (.9, .87, .82)); a, e = Q0, Q1; L = math.dist(a, e)
+    else:
+        bays0 = bays; flush = []
+        if fl > 0: wall(B, a, e, 4, top, st, tint, u0, u1, 0, fl / 3, seed)
+        wall(B, a, e, top, h, "trim", tuple(min(1, v * 1.03) for v in tint), 0, L / 3, 0, .3, 0)
     # ---- detail: cornice, balconies, awnings, signs
     Dt = buf("d", *b["p"].centroid.coords[0]); tx, tz = (e[0] - a[0]) / L, (e[1] - a[1]) / L; yaw = math.atan2(tz, tx)
     if L > 3: slab(Dt, a, e, n, .27, top - .06, top + .2, "trim", tuple(min(1, v * 1.05) for v in tint))
-    if fl > 0 and L > 3 and big: slab(Dt, a, e, n, .19, 3.92, 4.12, "trim", tint)
-    if gk.startswith("shop") and (droad[k] < 9 or med):
+    for G0, G1 in flush: slab(Dt, G0, G1, n, .27, top - .06, top + .2, "trim", tuple(min(1, v * 1.05) for v in tint))
+    eav = (b["seed"] >> 8) % 10
+    if L > 2.6 and not b["mosque"] and fl > 0 and (eav < 6 if st in ("riad", "moor") else eav < 4 if st == "medina" else eav < 2 if st in ("resid", "deco") else False):      # glazed tiles over the cornice
+        tl, tt_ = ("greentile", W) if eav % 2 == 0 else ("rooftile", (1, .90, .80))
+        for g0, g1 in [(a, e)] + flush:
+            l_ = math.dist(g0, g1)
+            if l_ < 1.5: continue
+            yh, yl, o_ = top + .62, top + .24, .62; A0, A1 = [(q_[0] + n[0] * .02, yh, q_[1] + n[1] * .02) for q_ in (g0, g1)]; O0, O1 = [(q_[0] + n[0] * o_, yl, q_[1] + n[1] * o_) for q_ in (g0, g1)]; quad(Dt, [O0, O1, A1, A0], [(0, 0)] * 4, tl, tt_); quad(Dt, [(O0[0], yl - .09, O0[2]), (O1[0], yl - .09, O1[2]), O1, O0], [(0, 0)] * 4, tl, tuple(v * .8 for v in tt_)); W0, W1 = [(q_[0], yl - .09, q_[1]) for q_ in (g0, g1)]; quad(Dt, [W0, W1, (O1[0], yl - .09, O1[2]), (O0[0], yl - .09, O0[2])], [(0, 0)] * 4, "wood", (.62, .44, .30))
+            quad(Dt, [(W0[0], yl - .09, W0[2]), (O0[0], yl - .09, O0[2]), O0, A0], [(0, 0)] * 4, "trim", tint); quad(Dt, [(O1[0], yl - .09, O1[2]), (W1[0], yl - .09, W1[2]), A1, O1], [(0, 0)] * 4, "trim", tint)
+    if fl > 0 and L > 3 and (big or over): slab(Dt, a, e, n, .12 if over else .19, 3.92, 4.12, "trim", tint)
+    if fl > 1 and L > 3 and (b["seed"] >> 9) % 3 == 0: [slab(Dt, a, e, n, .07, 4 + 3.1 * f - .1, 4 + 3.1 * f + .06, "trim", tuple(min(1, v * 1.06) for v in tint)) for f in range(1, fl)]
+    if fl > 0 and L > 3.5 and st not in ("glass", "medina", "riad") and not b["mosque"]:
         for q in range(bays):
-            if (b["seed"] + q * 13 + k) % 5 > 2: continue
-            t = (q + .5) * L / bays; w = L / bays * .92; col = [(.72, .16, .13), (.15, .36, .58), (.13, .42, .28), (.86, .62, .2), (.88, .84, .74)][(b["seed"] + q) % 5]
+            if (b["seed"] * 3 + q * 7 + k) % 14 < 1: t = (q + .5) * L / bays + L / bays * .36; acs.append((a[0] + tx * t + n[0] * .2, 4 + 3.1 * ((b["seed"] + q) % fl) + .42, a[1] + tz * t + n[1] * .2, math.atan2(n[0], n[1])))
+    if L > 5 and fl > 0 and not over:                           # rain pipe down to the pavement
+        x_, z_ = a[0] + tx * .16 + n[0] * .07, a[1] + tz * .16 + n[1] * .07; cyl(Dt, x_, z_, .05, .05, .15, h - .5, "trim", (.62, .60, .56) if b["seed"] % 2 else tuple(v * .92 for v in tint), 4, False)
+    if gk.startswith("shop") and (droad[k] < 9 or med):
+        a, e, L = base_a, base_e, math.dist(base_a, base_e)
+        for q in range(bays0):
+            i15 = "ABCDE".index(units[q][0][4]) * 3 + units[q][1] if q < len(units) and units[q][0].startswith("shop") else -1
+            if i15 not in AWN: continue
+            t = (q + .5) * L / bays0; w = L / bays0 * .92; col, col2 = AWN[i15]
             c0 = [(a[0] + tx * (t + s * w / 2), a[1] + tz * (t + s * w / 2)) for s in (-1, 1)]; o = 1.35
             A_, B_ = [(x + n[0] * .04, 2.72, z + n[1] * .04) for x, z in c0]; C_, E_ = [(x + n[0] * o, 2.28, z + n[1] * o) for x, z in c0[::-1]]
-            quad(Dt, [E_, C_, B_, A_], [(0, 0), (w / 4, 0), (w / 4, .3), (0, .3)], "trim", col); quad(Dt, [(E_[0], 2.06, E_[2]), (C_[0], 2.06, C_[2]), C_, E_], [(0, 0), (w / 4, 0), (w / 4, .06), (0, .06)], "trim", tuple(min(1, v * 1.15) for v in col))
-    if st in ("resid", "modern", "moor") and fl > 0 and L > 5 and not b["mosque"] and droad[k] < 12 and (b["seed"] >> 5) % (4 if big else 9) < (3 if big else 4):
+            ns_ = 9 if col2 else 1; mix = lambda p_, q_, f_: tuple(u_ + (v_ - u_) * f_ for u_, v_ in zip(p_, q_))
+            for j_ in range(ns_):                             # striped canvas with a hanging edge
+                f0, f1 = j_ / ns_, (j_ + 1) / ns_; c_ = col2 if j_ % 2 else col; e0, e1 = mix(E_, C_, f0), mix(E_, C_, f1); quad(Dt, [e0, e1, mix(A_, B_, f1), mix(A_, B_, f0)], [(0, 0)] * 4, "trim", c_); quad(Dt, [(e0[0], 2.06, e0[2]), (e1[0], 2.06, e1[2]), e1, e0], [(0, 0)] * 4, "trim", tuple(min(1, v * 1.1) for v in c_))
+        if over: a, e = Q0, Q1; L = math.dist(a, e)
+    if st in ("resid", "modern", "moor") and fl > 0 and L > 5 and not (over and (b["seed"] >> 6) % 3) and not b["mosque"] and droad[k] < 12 and (b["seed"] >> 5) % (4 if big else 9) < (3 if big else 4):
         pat = (b["seed"] >> 7) % 3
         for q in range(bays):
             if (q + pat) % (2 if pat else 3): continue
@@ -254,14 +353,14 @@ for k, (i, a, e, L) in enumerate(rows):
                 o1 = [(x + n[0] * dp, z + n[1] * dp) for x, z in c1]; ly = "trim" if st == "modern" or pat == 2 else "railing"; tt = tint if ly == "trim" else W
                 for u, v in ((c1[0], o1[0]), (o1[0], o1[1]), (o1[1], c1[1])): l = math.dist(u, v); wall(Dt, u, v, y, y + 1.02, ly, tt, 0, l / 9.6, 0.0, 1, seed)
                 nb += 1
-print("balconies", nb); nv = 0
+print("balconies", nb, "overhangs", nover, "air conditioners", len(acs)); nv = 0; count("walls")
 for k, (i, a, e, L) in enumerate(rows):
     b = bld[i]
     if L < 4 or b["mosque"] or far[k] >= 0 or near[k] >= 0 or (b["seed"] * 7 + k * 13) % 100 > (26 if b["zone"] == "medina" else 7) or droad[k] > 20 or b["h"] < 7: continue
     a, e = e, a; n = nor[k]; tx, tz = (e[0] - a[0]) / L, (e[1] - a[1]) / L; w = min(L - .6, 2.6 + (b["seed"] % 5) * .5); t0 = (L - w) * ((b["seed"] >> 3) % 10) / 10; y1 = b["h"] + .12; h_ = min(b["h"] - 2.8, 3.4 + (b["seed"] % 4) * .5); Dt = buf("d", *b["p"].centroid.coords[0]); u0 = ((b["seed"] >> 4) % 8) / 8; nv += 1
     for o, dy, du in ((.10, 0, 0), (.26, -.5, .37)):
         p0, p1 = [(a[0] + tx * t + n[0] * o, a[1] + tz * t + n[1] * o) for t in (t0, t0 + w)]; wall(Dt, p0, p1, y1 - h_ - dy, y1, "vines", W, u0 + du, u0 + du + w / 3.6, 0, 1, 0)
-print("vines", nv); ns = 0
+print("vines", nv); ns = 0; count("vines")
 def wire(p, q, sag=.8, nb_=12):
     """string of warm bulbs between two points"""
     B = buf("d", (p[0] + q[0]) / 2, (p[2] + q[2]) / 2); f = lambda t: tuple(p[i] + (q[i] - p[i]) * t - (sag * 4 * t * (1 - t) if i == 1 else 0) for i in range(3))
@@ -276,9 +375,27 @@ for g, w in D["ped"]:
             ray = LineString([(a.x, a.y), (a.x - tz / m_ * 11 * s, a.y + tx / m_ * 11 * s)]); hit_ = [ray.intersection(P[q].exterior).distance(Point(a.x, a.y)) for q in tr.query(ray, predicate="intersects")]
             if hit_: ends.append((a.x - tz / m_ * min(hit_) * s, a.y + tx / m_ * min(hit_) * s))
         if len(ends) == 2 and math.dist(*ends) > 3: wire((ends[0][0], 4.7, ends[0][1]), (ends[1][0], 4.7, ends[1][1]), .5, max(5, int(math.dist(*ends) / .8))); ns += 1
-print("string lights", ns)
+print("string lights", ns); count("bulbs")
+ntop = 0; topsolid = []
 for b, (st, tint, g, r) in zip(bld, sty):
-    p = b["p"]; c = p.centroid; B = buf("c", c.x, c.y); h = b["h"]; Dt = buf("d", c.x, c.y); a = p.area; yr = h - .75
+    p = b["p"]; c = p.centroid
+    if b.get("top") is not None:
+        B = buf("c", c.x, c.y); Dt = buf("d", c.x, c.y); y0 = b["h"] - .75; flat(B, p.difference(b["top"]), y0, "terrace", r.choice([(1, .97, .92), (.94, .74, .62), (.93, .88, .82)]), 5); co = list(p.exterior.coords); p = b["top"]; ntop += 1; y1 = y0 + 3.1; lt = tuple(min(1, v * 1.03) for v in tint)
+        for u, v in zip(co, co[1:]): wall(Dt, u, v, y0, b["h"], "trim", tint, 0, math.dist(u, v) / 3, 0, .25, 0)
+        ring = [q[:2] for q in p.exterior.coords]; sh = b["p"].exterior
+        for j_, (e, a) in enumerate(zip(ring, ring[1:])):
+            L = math.dist(a, e); m = ((a[0] + e[0]) / 2, (a[1] + e[1]) / 2)
+            if L < .05: continue
+            n = ((a[1] - e[1]) / L, -(a[0] - e[0]) / L); party = sh.distance(Point(m)) < .25; seed = (b["seed"] % 997) / 997; bays = max(1, round(L / BAY)); u0 = (b["seed"] + j_) % 3 / 3; yb = b["h"] - .9 if party else y0
+            if party or L < 1.9 or st == "glass": wall(B, a, e, yb, y1 + .55, "blank", tint, 0, L / UP, 0, .3, seed)
+            else:
+                wall(B, a, e, y0, y1, st, tint, u0, u0 + bays / 3, 0, 1 / 3, seed); wall(B, a, e, y1, y1 + .55, "trim", lt, 0, L / 3, 0, .2, 0); slab(Dt, a, e, n, .24, y1 - .08, y1 + .12, "trim", lt)
+                if L > 5 and sh.distance(Point(m[0], m[1])) > 1.7 and r.random() < .42:      # pergola over the terrace
+                    dp = min(2.2, sh.distance(Point(m)) - .25); tx, tz = (e[0] - a[0]) / L, (e[1] - a[1]) / L; w_ = min(L - 1, 4.4); WD = (.50, .33, .20); at = lambda t, o: (m[0] + tx * t + n[0] * o, m[1] + tz * t + n[1] * o); yaw_ = math.atan2(tz, tx)
+                    for t in (-w_ / 2, w_ / 2): obox(Dt, *at(t, dp), .1, .1, yaw_, y0, y0 + 2.5, "wood", WD)
+                    obox(Dt, *at(0, dp), w_ + .5, .09, yaw_, y0 + 2.5, y0 + 2.62, "wood", WD, bottom=True); [obox(Dt, *at(-w_ / 2 + .1 + i_ * .42, dp / 2), .06, dp + .5, yaw_, y0 + 2.62, y0 + 2.7, "wood", WD, bottom=True) for i_ in range(int(w_ / .42))]
+        b = dict(b, h=y1 + .55, p=p); c = p.centroid; topsolid.append([round(y1 + .55, 1)] + [round(float(v), 1) for q in ring[:-1] for v in q])
+    B = buf("c", c.x, c.y); h = b["h"]; Dt = buf("r", c.x, c.y); a = p.area; yr = h - .75            # r: on the roofs, nobody in the street sees it
     rt = r.choice([(1, .97, .92), (.93, .88, .82), (.98, .86, .76), (.88, .88, .88)])
     flat(B, p, yr, "greentile" if b["mosque"] and a < 1200 else "roof", W if b["mosque"] else rt, 9.0)
     co = list(p.exterior.coords)
@@ -292,22 +409,41 @@ for b, (st, tint, g, r) in zip(bld, sty):
             for _ in range(8):
                 q = Point(r.uniform(x0, x1), r.uniform(z0, z1))
                 if s.contains(q): return q.x, q.y
-        q = spot()
-        if q and a > 80: obox(Dt, *q, 2.6, 3.4, yaw, yr, yr + 2.5, "blank", tint, "roof", s=9); 
+        ux, uz = math.cos(yaw), math.sin(yaw); rf = lambda q, u, v: (q[0] + ux * u - uz * v, q[1] + uz * u + ux * v)
+        q = spot(); style = r.random()
+        if q and a > 80:                                     # stair head with a door; sometimes half a floor that was never finished
+            obox(Dt, *q, 2.6, 3.4, yaw, yr, yr + 2.5, "blank" if style < .86 else "brick", tint if style < .86 else BRICK, "roof", s=9); obox(Dt, *q, 2.9, 3.7, yaw, yr + 2.5, yr + 2.64, "concrete", (.84, .82, .78)); d_ = rf(q, 0, 1.72); obox(Dt, *d_, .9, .06, yaw, yr, yr + 2.0, "trim", r.choice([(.30, .36, .42), (.42, .28, .18), (.24, .42, .36)]))
+        if a > 90 and style > .80 and h < 17:                 # columns waiting for the next floor, with their steel
+            x_, z_ = s.minimum_rotated_rectangle.exterior.coords[0]
+            for c_ in list(s.minimum_rotated_rectangle.exterior.coords)[:4]:
+                if not p.buffer(-.3).contains(Point(c_)): continue
+                obox(Dt, *c_, .3, .3, yaw, yr, yr + 1.5, "concrete", (.80, .78, .74)); [quad(Dt, [(c_[0] + i * .1 - .012, yr + 1.5, c_[1] + j * .1), (c_[0] + i * .1 + .012, yr + 1.5, c_[1] + j * .1 + .012), (c_[0] + i * .1 + .012, yr + 2.3, c_[1] + j * .1 + .012), (c_[0] + i * .1 - .012, yr + 2.3, c_[1] + j * .1)], [(0, 0)] * 4, "trim", (.36, .20, .13)) for i in (-1, 1) for j in (-1, 1)]
+            if style > .9: c_ = list(s.minimum_rotated_rectangle.exterior.coords); u_, v_ = c_[0], c_[1]; L_ = math.dist(u_, v_); obox(Dt, (u_[0] + v_[0]) / 2, (u_[1] + v_[1]) / 2, L_, .2, math.atan2(v_[1] - u_[1], v_[0] - u_[0]), yr, yr + 1.1, "brick", BRICK)
         for _ in range(1 + int(a > 200) + int(a > 500)):
             q = spot()
-            if q and r.random() < .4: cyl(Dt, *q, .62, .62, yr, yr + 1.6, "trim", r.choice([(.20, .36, .58), (.92, .92, .9), (.14, .14, .15), (.86, .80, .66)]), 7)
+            if q and r.random() < .5:                          # water tank on a stand
+                col = r.choice([(.20, .36, .58), (.92, .92, .9), (.14, .14, .15), (.86, .80, .66), (.92, .92, .9)]); obox(Dt, *q, 1.1, 1.1, yaw, yr, yr + .5, "concrete", (.78, .76, .72)); cyl(Dt, *q, .56, .60, yr + .5, yr + 1.55, "trim", col, 7, False); cyl(Dt, *q, .60, .2, yr + 1.55, yr + 1.78, "trim", col, 7, False)
             q = spot()
-            if q and r.random() < .6:                      # satellite dish, all looking the same way
+            if q and r.random() < .7:                      # satellite dish, all looking the same way
                 cx, cz = q; R = .5; dx, dz, dy = -.55, .55, .62; e1 = (.707, 0, .707); e2 = (.44, .78, -.44)
-                cyl(Dt, cx, cz, .04, .04, yr, yr + 1.1, "trim", (.5, .5, .5), 3, False); ring = [(cx + R * (e1[0] * math.cos(t) + e2[0] * math.sin(t)), yr + 1.2 + R * e2[1] * math.sin(t), cz + R * (e1[2] * math.cos(t) + e2[2] * math.sin(t))) for t in np.linspace(0, 2 * math.pi, 9)[:-1]]
-                quad(Dt, ring, [(.1, .1)] * 8, "trim", (.85, .85, .84))
+                cyl(Dt, cx, cz, .04, .04, yr, yr + 1.1, "trim", (.5, .5, .5), 3, False); ring = [(cx + R * (e1[0] * math.cos(t) + e2[0] * math.sin(t)), yr + 1.2 + R * e2[1] * math.sin(t), cz + R * (e1[2] * math.cos(t) + e2[2] * math.sin(t))) for t in np.linspace(0, 2 * math.pi, 8)[:-1]]
+                quad(Dt, ring, [(.1, .1)] * 7, "trim", (.85, .85, .84))
+        q = spot()
+        if q and r.random() < .12 and a < 400:               # washing on the line
+            u_ = 2.1; p0, p1 = rf(q, -u_, 0), rf(q, u_, 0)
+            if p.contains(Point(p0)) and p.contains(Point(p1)):
+                for q_ in (p0, p1): cyl(Dt, *q_, .035, .03, yr, yr + 2.0, "trim", (.45, .42, .38), 4, False)
+                t = -1.8
+                while t < 1.5:
+                    w_ = r.uniform(.45, 1.1); hh_ = r.uniform(.6, 1.3); c0, c1 = rf(q, t, .02), rf(q, t + w_, .02); col = r.choice([(.93, .92, .90), (.72, .20, .18), (.22, .36, .58), (.90, .78, .40), (.45, .62, .50), (.84, .62, .68), (.30, .30, .34)]); t += w_ + .12
+                    for A_, B_ in ((c0, c1),): wall(Dt, A_, B_, yr + 1.92 - hh_, yr + 1.92, "plaster", col, 0, .1, 0, .1, 0)
     if b["mosque"] or (b["name"] and "Zaouia" in b["name"]):
         ex = list(p.simplify(2).exterior.coords)[:-1]; q = min(ex, key=lambda v: road.distance(Point(v))); d = Point(q).distance(c); x, z = q[0] + (c.x - q[0]) * 3.2 / d, q[1] + (c.y - q[1]) * 3.2 / d
         minaret(B, x, z, 4.4 if a > 500 else 3.4, 24 if a > 500 else 17); 
         if a > 700: cyl(B, c.x, c.y, 4.2, 4.2, yr, yr + 1.6, "zellige", W, 16, False); dome(B, c.x, c.y, 4.3, yr + 1.6, 4.4, "greentile")
 
 # ------------------------------------------------------------------ landmarks
+count("roofs")
 colliders = []          # [h, x, z, ...] extra solid footprints for the runtime
 def solid(h, pts): colliders.append([round(h, 1)] + [round(float(v), 1) for p in pts for v in p])
 def rect(cx, cz, w, d, yaw): 
@@ -401,36 +537,7 @@ for pl in sorted(marks["Église Saint-Louis d'Anjou"], key=lambda q: -q.area):
 
 exec(open(__file__.replace("build_city.py", "stadium.py")).read())
 
-# ------------------------------------------------------------------ the bridge (x = 0, z 288 -> 652)
-BZ0, BZ1, BH = 288.0, 652.0, 11.0
-deck = lambda z: 0 if z <= BZ0 or z >= BZ1 else BH * (1 - math.cos(2 * math.pi * (z - BZ0) / (BZ1 - BZ0))) / 2
-Zs = np.linspace(BZ0, BZ1, 53); hw = 9.0
-for z0, z1 in zip(Zs, Zs[1:]):
-    y0, y1 = deck(z0) + .02, deck(z1) + .02; b = buf("c", 1, 400); u = (z0 - BZ0) / 7, (z1 - BZ0) / 7
-    q4 = lambda xa, xb, ya, yb, l, t, s=7: quad(b, [(xa, y1 + ya, z1), (xb, y1 + yb, z1), (xb, y0 + yb, z0), (xa, y0 + ya, z0)], [(xa / s, z1 / s % 64), (xb / s, z1 / s % 64), (xb / s, z0 / s % 64), (xa / s, z0 / s % 64)], l, t)
-    q4(-7, 7, 0, 0, "asphalt", W); q4(-hw, -7, .14, .14, "paving", W, 5); q4(7, hw, .14, .14, "paving", W, 5)
-    for s in (1, -1):
-        zz = (z0 + z1) / 2; e = lambda xx, a0, a1, l, t, f: (quad(b, [(xx, y0 + a0, z0), (xx, y1 + a0, z1), (xx, y1 + a1, z1), (xx, y0 + a1, z0)][::f], [(0, 0), ((z1 - z0) / 3, 0), ((z1 - z0) / 3, 1), (0, 1)][::f], l, t))
-        for f in (1, -1): e(s * hw, 0, 1.1, "railing", W, f); e(s * hw, -1.5, .14, "trim", (.86, .84, .80), f)
-        for f in (1, -1): e(s * 7, 0, .14, "trim", (.8, .8, .78), f)
-    q4(hw, -hw, -1.5, -1.5, "trim", (.5, .5, .5))
-    if int(z0 / 7) % 1 == 0:
-        for d_ in (0, 3.5):
-            zc = z0 + 1.5 + d_; yc = deck(zc) + .05; yc2 = deck(zc + 2) + .05
-            for xx, ww in ((0, .15), (-6.4, .12), (6.4, .12)): quad(b, [(xx - ww / 2, yc2, zc + 2), (xx + ww / 2, yc2, zc + 2), (xx + ww / 2, yc, zc), (xx - ww / 2, yc, zc)], [(0, 0), (.1, 0), (.1, 1), (0, 1)], "trim", (.93, .93, .9))
-def bar(b, p, q, r, layer, tint, n=6):
-    p, q = np.array(p, float), np.array(q, float); d = (q - p) / np.linalg.norm(q - p); a = np.cross(d, (0, 1, 0) if abs(d[1]) < .9 else (1, 0, 0)); a /= np.linalg.norm(a); c = np.cross(d, a)
-    R = lambda o: [tuple(o + r * (a * math.cos(t) + c * math.sin(t))) for t in np.linspace(0, 2 * math.pi, n + 1)[:-1]]; A, B_ = R(p), R(q)
-    for i in range(n): j = (i + 1) % n; quad(b, [A[i], A[j], B_[j], B_[i]][::-1], [(0, 0), (.2, 0), (.2, 1), (0, 1)], layer, tint)
-b = buf("c", 1, 400)
-for tz in (395.0, 545.0):
-    y = deck(tz)
-    for s in (1, -1):
-        for k in range(8): t0, t1 = k / 8, (k + 1) / 8; f = lambda t: s * (hw + 1.6 - 5.4 * max(0, t - .3) / .7); obox(b, f((t0 + t1) / 2), tz, 2.2 - t0 * .7, 3.2 - t0, 0, -5 + t0 * 58, -5 + t1 * 58, "trim", (.98, .94, .86), s=6)
-        for k in range(1, 8):
-            for dr in (1, -1): zc = tz + dr * k * 9.6; bar(b, (s * hw, deck(zc) + .3, zc), (s * 5.0, y + 40 - (8 - k) * 1.7, tz), .07, "trim", (.95, .95, .95), 5)
-    obox(b, 0, tz, 11, 1.8, 0, 28, 30, "zellige", W, s=2); obox(b, 0, tz, 20, 2.4, 0, y - 3.2, y - 1.5, "trim", (.9, .86, .8))
-for pz in (330, 470, 610): obox(b, 0, pz, 13, 2.2, 0, -6, deck(pz) - 1.4, "trim", (.82, .78, .72), s=6)
+exec(open(__file__.replace("build_city.py", "green.py")).read())
 
 # ------------------------------------------------------------------ to Blender
 bpy.ops.wm.read_factory_settings(use_empty=True); mat = bpy.data.materials.new("city"); tot = 0
@@ -445,7 +552,17 @@ for (k, ix, iz), b in sorted(bufs.items()):
     me.materials.append(mat); me.update(calc_edges=True); o = bpy.data.objects.new(me.name, me); bpy.context.scene.collection.objects.link(o); tot += n
 print("balconies", nb, "tiles", len(bufs), "verts", tot, "core", sum(len(b.v) for k, b in bufs.items() if k[0] == "c"))
 json_done = True
-for part, pre in (("city", "c_"), ("detail", "d_")):
+for part, pre in (("city", "c_"), ("detail", "d_"), ("roofs", "r_")):
     for o in bpy.data.objects: o.select_set(o.name.startswith(pre))
     bpy.ops.export_scene.gltf(filepath=f"{WORK}/{part}_raw.glb", use_selection=True, export_format="GLB", export_yup=True, export_vertex_color="ACTIVE", export_all_vertex_colors=False, export_materials="EXPORT", export_animations=False)
-import json; json.dump(dict(solids=colliders, stands=stands), open(f"{WORK}/extra_colliders.json", "w"))
+# every wall with windows, for the modelled bays the game sets in front of the player: facades.bin = gzip(int32 count, int16 [8][n], uint8 [9][n])
+import gzip
+faces.sort(key=lambda q: (int(q[0] // TILE), int(q[1] // TILE), q[7]))
+I16 = np.array([[int(q[0] // TILE), int(q[1] // TILE), *[round((v - t * TILE) * 64) for v, t in ((q[0], q[0] // TILE), (q[1], q[1] // TILE), (q[2], q[0] // TILE), (q[3], q[1] // TILE))], round(q[4] * 100), round(q[5] * 100)] for q in faces], "<i2")
+U8 = np.array([[q[6], q[7], q[8], min(255, q[9]), *[max(0, min(255, round(v * 200))) for v in q[10]], q[11], 0] for q in faces], "u1")
+open(f"{WORK}/facades.bin", "wb").write(gzip.compress(len(faces).to_bytes(4, "little") + I16.T.copy().tobytes() + U8.T.copy().tobytes(), 9)); print("facades", len(faces), "bays", sum(q[6] * q[9] for q in faces), os.path.getsize(f"{WORK}/facades.bin"))
+# outlines for the map on the phone: lawns and squares with trees, the railway
+ring = lambda g: [int(round(v)) for p in g.simplify(2).exterior.coords[:-1] for v in p]
+greens = [ring(p) for p in parts(shapely.union_all([D["green"], D["pitch"]]).buffer(3).buffer(-2)) if p.area > 250]
+rail_lines = [[int(round(v)) for p in ln.simplify(1.5).coords for v in p] for ln in D["rails"] if ln.length > 20]
+import json; json.dump(dict(solids=colliders + topsolid, stands=stands, fountains=[[round(v, 1) for v in q] for q in D["fountains"]], ac=[[round(v, 1) for v in q[:3]] + [round(q[3], 2)] for q in acs], greens=greens, rails=rail_lines), open(f"{WORK}/extra_colliders.json", "w"))

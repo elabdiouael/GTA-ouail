@@ -9,7 +9,7 @@ export class RouteGuide {
   constructor() {
     const s = new THREE.Shape([[-0.95, -0.55], [0, 0.45], [0.95, -0.55], [0.95, 0.05], [0, 1.05], [-0.95, 0.05]].map(([x, y]) => new THREE.Vector2(x, y)));
     const g = new THREE.ShapeGeometry(s); g.rotateX(Math.PI / 2);
-    this.mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: 0xffb21e, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }), COUNT);
+    this.mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ color: 0xffb21e, transparent: true, opacity: 0.8, side: THREE.DoubleSide, forceSinglePass: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6 }), COUNT);
     this.mesh.frustumCulled = false; this.mesh.visible = false; this.mesh.renderOrder = 1;
     this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(COUNT * 3).fill(1), 3);
   }

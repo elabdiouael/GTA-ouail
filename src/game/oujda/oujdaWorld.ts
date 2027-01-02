@@ -2,8 +2,10 @@
  * Oujda as data: ground heights, collisions, streets. Generated from OpenStreetMap / Overture by tools/oujda.
  * Pure module (no three.js) so the simulation and the tests can use it; visuals live in oujdaCity.ts.
  */
+import { Posts } from './posts';
 import { RoadGraph } from './roadGraph';
 import { PolygonColliders } from './polygonColliders';
+import type { Interiors } from './interiors';
 
 export interface OujdaCityFile {
   bounds: [number, number, number, number];
@@ -16,21 +18,32 @@ export interface OujdaCityFile {
   places: [string, string, number, number][];
   parked: [number, number, number][];
   trees: [number, number, number, number][];
-  lamps: [number, number, number][];
+  /** last number: 0 tall mast, 1 on an electricity post, 2 garden lamp, 3 lantern on a wall */
+  lamps: [number, number, number, number?][];
   stops: [number, number][];
+  /** x, z, direction the seat looks */
+  benches?: [number, number, number][];
+  /** electricity posts: x, z, direction of the line, index of the next post or -1 */
+  poles?: [number, number, number, number][];
+  /** wires from a post to a house: post, x, y, z */
+  drops?: [number, number, number, number][];
+  play?: [number, number, number][]; kiosks?: [number, number, number][];
+  /** x, z, heading, 0 locomotive 1 coach 2 tank wagon 3 goods wagon */
+  trains?: [number, number, number, number][];
+  garages?: [number, number, number][];
+  /** x, z, radius of the basin */
+  fountains?: [number, number, number][];
+  /** air conditioners on the walls: x, y, z, yaw */
+  ac?: [number, number, number, number][];
+  /** outlines for the map */
+  greens?: number[][]; rails?: number[][];
   /** stepped seating: height rises row by row away from the polyline */
   stands?: { line: number[]; depth: number; rows: number; tread: number; base: number; rise: number; c: [number, number] }[];
   attribution: string;
 }
-export const BRIDGE = { z0: 288, z1: 652, half: 9, height: 11 };
-export const bridgeDeck = (z: number) =>
-  z <= BRIDGE.z0 || z >= BRIDGE.z1 ? 0 : (BRIDGE.height * (1 - Math.cos((2 * Math.PI * (z - BRIDGE.z0)) / (BRIDGE.z1 - BRIDGE.z0)))) / 2;
-export const onBridge = (x: number, z: number) => Math.abs(x) <= BRIDGE.half + 0.4 && z > BRIDGE.z0 && z < BRIDGE.z1;
-const coastZ = (x: number) => 640 + 16 * Math.sin(x / 130) + 9 * Math.sin(x / 47 + 1) + Math.max(0, Math.abs(x) - 900) * 0.12;
-
-export type Surface = 'water' | 'road' | 'pavement' | 'grass' | 'sand';
-const NAMES: Surface[] = ['water', 'road', 'pavement', 'grass', 'sand', 'grass'];
-const HEIGHT = [-6, 0, 0.12, 0.12, -0.05, 0.12];
+export type Surface = 'road' | 'pavement' | 'grass';
+const NAMES: Surface[] = ['grass', 'road', 'pavement', 'grass', 'grass', 'grass'];
+const HEIGHT = [0.1, 0, 0.12, 0.12, 0.12, 0.12];
 const LAWN = 5;
 
 export interface OujdaPlace { name: string; subtitle: string; x: number; z: number }
@@ -54,10 +67,12 @@ function standHeight(s: NonNullable<OujdaCityFile['stands']>[number], x: number,
 export class OujdaWorld {
   readonly graph = new RoadGraph();
   readonly solids = new PolygonColliders();
+  readonly posts: Posts;
+  /** shops and homes that can be entered; null while loading and on the plainest setting */
+  interiors: Interiors | null = null;
   readonly places: OujdaPlace[];
   readonly bounds: { x0: number; z0: number; x1: number; z1: number };
-  /** node id of the bridge landing */
-  readonly bridgeNode: number;
+  readonly garages: { id: string; name: string; x: number; z: number; heading: number }[];
   private raster: Uint8Array; private rx: number; private rz: number; private rw: number; private rh: number;
 
   private stands: { x0: number; z0: number; x1: number; z1: number; at: (x: number, z: number) => number }[] = [];
@@ -68,7 +83,7 @@ export class OujdaWorld {
     const head = new Int32Array(surface.slice(0, 16));
     [this.rx, this.rz, this.rw, this.rh] = head;
     this.raster = new Uint8Array(surface, 16);
-    file.buildings.forEach((b) => this.solids.add(b));
+    this.posts = new Posts(file); file.buildings.forEach((b) => this.solids.add(b));
     file.solids.forEach((b) => this.solids.add(b));
     file.nodes.forEach(([x, z]) => this.graph.addNode(x, z));
     const big = new Set(['trunk', 'primary', 'secondary'].map((c) => file.classes.indexOf(c)));
@@ -80,13 +95,12 @@ export class OujdaWorld {
       this.stands.push({ x0: x0 - s.depth, z0: z0 - s.depth, x1: x1 + s.depth, z1: z1 + s.depth, at: (x, z) => standHeight(s, x, z) });
     }
     this.places = file.places.map(([name, subtitle, x, z]) => ({ name, subtitle, x, z }));
-    this.bridgeNode = file.nodes.findIndex(([x, z]) => x === 0 && z === 640);
+    this.garages = (file.garages ?? []).map(([x, z, heading], i) => ({ id: `garage_${i}`, name: `Garage ${this.nearestPlace(x, z).name}`, x, z, heading }));
   }
 
-  contains(x: number, z: number) { return z > BRIDGE.z0 && !(z < 560 && !onBridge(x, z)); }
   surfaceAt(x: number, z: number): Surface {
     const i = Math.floor(x - this.rx), j = Math.floor(z - this.rz);
-    if (i < 0 || j < 0 || i >= this.rw || j >= this.rh) return z > coastZ(x) ? 'grass' : 'water';
+    if (i < 0 || j < 0 || i >= this.rw || j >= this.rh) return 'grass';
     return NAMES[this.raster[j * this.rw + i]];
   }
   /** mown grass (parks, pitches), as opposed to fields and bare plots */
@@ -95,12 +109,10 @@ export class OujdaWorld {
     return i >= 0 && j >= 0 && i < this.rw && j < this.rh && this.raster[j * this.rw + i] === LAWN;
   }
   heightAt(x: number, z: number): number {
+    const room = this.interiors?.floorAt(x, z); if (room) return room;
     for (const s of this.stands) if (x > s.x0 && x < s.x1 && z > s.z0 && z < s.z1) { const h = s.at(x, z); if (h > 0) return h; }
-    if (onBridge(x, z)) { const d = bridgeDeck(z); if (z < 640 || d > 0.1) return d + (Math.abs(x) > 7 ? 0.14 : 0); }
-    const c = coastZ(x);
-    if (z < c) return Math.max(-6.5, -0.05 - (c - z) * 0.154);
     const u = x - this.rx - 0.5, v = z - this.rz - 0.5, i = Math.floor(u), j = Math.floor(v), fx = u - i, fz = v - j;
-    const h = (a: number, b: number) => (a < 0 || b < 0 || a >= this.rw || b >= this.rh ? 0.1 : Math.max(-0.05, HEIGHT[this.raster[b * this.rw + a]]));
+    const h = (a: number, b: number) => (a < 0 || b < 0 || a >= this.rw || b >= this.rh ? 0.1 : HEIGHT[this.raster[b * this.rw + a]]);
     return (h(i, j) * (1 - fx) + h(i + 1, j) * fx) * (1 - fz) + (h(i, j + 1) * (1 - fx) + h(i + 1, j + 1) * fx) * fz;
   }
   nearestPlace(x: number, z: number): OujdaPlace {

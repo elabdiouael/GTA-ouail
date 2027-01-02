@@ -2,7 +2,7 @@ import { CityMap } from './CityMap';
 import { oujda } from '../game/oujda/oujdaWorld';
 import { useEffect, useState } from 'react';
 import { Car, Compass, Keyboard } from 'lucide-react';
-import { DELIVERABLE_VEHICLES, DISTRICTS, MISSIONS } from '../game/worldData';
+import { DELIVERABLE_VEHICLES, MISSIONS } from '../game/worldData';
 import { HudSnapshot, TimeOfDay } from '../game/types';
 
 interface StatusModalProps {
@@ -22,7 +22,7 @@ interface StatusModalProps {
 const TIME_OPTS: { id: TimeOfDay; label: string }[] = [
   { id: 'golden', label: 'Golden Hour' },
   { id: 'noon', label: 'High Noon' },
-  { id: 'sunset', label: 'Vice Sunset' },
+  { id: 'sunset', label: 'Sunset' },
   { id: 'night', label: 'Midnight' },
 ];
 
@@ -66,7 +66,7 @@ export function StatusModal({
           className="w-full max-w-md bg-[#111621] border border-red-500/40 p-7 short:p-4 shadow-[0_24px_60px_rgba(0,0,0,0.85)]"
         >
           <div className="text-xs font-semibold tracking-[0.22em] text-red-400 uppercase mb-1">
-            Solaris Medical Center
+            Hôpital El Farabi
           </div>
           <h2 className="font-display text-6xl font-extrabold italic text-red-500 tracking-wider leading-none mb-5 short:text-4xl short:mb-2">
             WASTED
@@ -76,7 +76,7 @@ export function StatusModal({
             <div>
               <div className="text-[11px] text-slate-400 uppercase">Cash</div>
               <div className="font-display text-2xl font-bold text-emerald-400 font-mono-hud">
-                ${hud.cash.toLocaleString()}
+                {hud.cash.toLocaleString()} DH
               </div>
             </div>
             <div>
@@ -122,14 +122,14 @@ export function StatusModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Solaris OS Command Center"
+        aria-label="Oujda phone: map, garage and controls"
         className="w-full max-w-3xl bg-[#111621] border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] max-h-[92dvh] overflow-y-auto overscroll-contain safe-pad [--pad:1.25rem] sm:[--pad:1.75rem] short:![--pad:0.75rem] !pb-0 short:max-w-none short:h-full short:max-h-none short:border-0"
       >
         {/* Header + Live Balance & Telemetry */}
         <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-white/10 pb-4 mb-4 short:hidden">
           <div>
             <div className="text-xs font-semibold tracking-[0.2em] text-amber-400 uppercase">
-              Solaris OS · Satellite Command &amp; Mechanic
+              Oujda Phone · Map &amp; Mechanic
             </div>
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold italic text-white tracking-wide uppercase mt-0.5">
               {hud.district}
@@ -138,7 +138,7 @@ export function StatusModal({
           <div className="flex items-center gap-4 text-right">
             <div>
               <div className="text-[10px] text-slate-400 uppercase">Balance</div>
-              <div className="font-mono-hud text-base font-bold text-emerald-400">${hud.cash.toLocaleString()}</div>
+              <div className="font-mono-hud text-base font-bold text-emerald-400">{hud.cash.toLocaleString()} DH</div>
             </div>
             <div>
               <div className="text-[10px] text-slate-400 uppercase">Top Speed</div>
@@ -208,24 +208,6 @@ export function StatusModal({
                   </button>
                 ))}
               </div>
-              <div className="text-xs font-semibold tracking-wider text-slate-300 uppercase mt-4 mb-2.5">
-                Fast Travel · Solaris
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {DISTRICTS.map((d) => (
-                  <button
-                    key={d.id}
-                    type="button"
-                    onClick={() => onTeleport(d.id)}
-                    className="text-left px-3 py-2.5 bg-[#1a2232] hover:bg-amber-500 hover:text-[#0b0e14] border border-white/10 transition-colors cursor-pointer group"
-                  >
-                    <div className="text-sm font-bold leading-tight">{d.name}</div>
-                    <div className="text-[11px] text-slate-400 group-hover:text-[#0b0e14]/80 mt-0.5 truncate">
-                      {d.subtitle}
-                    </div>
-                  </button>
-                ))}
-              </div>
             </div>
 
             <div className="mb-5">
@@ -252,7 +234,7 @@ export function StatusModal({
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold">{m.title}</span>
                         <span className="text-[11px] font-mono-hud text-emerald-400">
-                          +${m.reward.toLocaleString()}
+                          +{m.reward.toLocaleString()} DH
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-400 mt-0.5 truncate">{m.objective}</div>
@@ -284,7 +266,7 @@ export function StatusModal({
           </>
         )}
 
-        {/* TAB 2: SOLARIS MECHANIC VEHICLE DELIVERY APP */}
+        {/* TAB 2: MECHANIC VEHICLE DELIVERY APP */}
         {tab === 'mechanic' && (
           <div className="mb-6">
             <div className="flex items-center justify-between mb-3">
@@ -292,7 +274,7 @@ export function StatusModal({
                 Instant Street-Side Fleet Delivery
               </span>
               <span className="text-xs text-sky-300">
-                Tip: Drive into cyan Solaris Customs bays{touch ? '' : ' [B]'} for $500 repair &amp; respray
+                Tip: Drive up to a Garage (blue squares on the map){touch ? '' : ' [B]'} for 500 DH repair &amp; respray
               </span>
             </div>
 
@@ -322,7 +304,7 @@ export function StatusModal({
                             canAfford ? 'text-emerald-400' : 'text-red-400'
                           }`}
                         >
-                          ${v.price.toLocaleString()}
+                          {v.price.toLocaleString()} DH
                         </span>
                       </div>
                       <div className="text-sm font-bold text-white mt-1.5 leading-snug">{v.name}</div>
@@ -379,7 +361,7 @@ export function StatusModal({
                 ['Q', 'Take Cover · Aim to Lean Out · Fire Alone to Shoot Blind'],
                 ['E', 'Enter / Carjack Supercar, Petit Taxi, SWAT or Heli'],
                 ['H / L', 'Honk Horn or Toggle Police Siren · High-Beams'],
-                ['B', 'Solaris Customs Repair, Respray & Clear Heat ($500)'],
+                ['B', 'Garage: Repair, Respray & Clear Heat (500 DH)'],
               ]).map(([key, desc]) => (
                 <div key={key} className="flex items-center justify-between gap-3 bg-[#172030] px-3 py-2 border border-white/8">
                   <span className="font-mono-hud font-bold text-amber-400 shrink-0">{key}</span>

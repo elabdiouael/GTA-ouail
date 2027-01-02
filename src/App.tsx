@@ -14,7 +14,7 @@ const INITIAL_HUD: HudSnapshot = {
   gameState: 'title',
   timeOfDay: 'golden',
   clockText: '17:20',
-  district: 'Downtown Solaris',
+  district: 'Oujda',
   health: 100,
   maxHealth: 100,
   armor: 100,
@@ -44,9 +44,9 @@ const INITIAL_HUD: HudSnapshot = {
   headlightsHigh: false,
   interactPrompt: null,
   customsPrompt: null,
-  missionTitle: 'Solaris Midnight Sprint',
-  missionObjective: 'Race through all 5 coastal boulevard checkpoints (1/5)',
-  missionDistanceM: 116,
+  missionTitle: 'Rallye Oujda',
+  missionObjective: '',
+  missionDistanceM: null,
   bannerText: null,
   bannerSubtext: null,
   bannerTone: 'gold',
@@ -150,7 +150,7 @@ export default function App() {
         <TitleScreen
           timeOfDay={hud.timeOfDay}
           cityProgress={hud.cityProgress}
-          onStart={(where) => engineRef.current?.startGame(where)}
+          onStart={() => engineRef.current?.startGame()}
           onSelectTimeOfDay={(tod) => engineRef.current?.setTimeOfDay(tod)}
           touch={touch}
         />

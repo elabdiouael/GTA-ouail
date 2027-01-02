@@ -98,7 +98,7 @@ function ArrestBar({ hud }: { hud: HudSnapshot }) {
   return (
     <div className="w-60 sm:w-72 bg-[#0b0e14]/92 border border-red-500 px-3 py-2 shadow-[0_8px_24px_rgba(220,38,38,0.45)]">
       <div className="flex items-center justify-between text-[11px] font-bold tracking-wider uppercase text-red-400 mb-1">
-        <span>SC-PD Arresting!</span>
+        <span>Police Arresting!</span>
         <span>{hud.inVehicle ? 'Gas Out!' : 'Sprint / Roll!'}</span>
       </div>
       <div className="h-2 bg-slate-900 overflow-hidden">
@@ -141,7 +141,7 @@ function PhoneHud({ hud, graphicsOpen, onToggleGraphics, onUpdateGraphics, onPau
         armed={armed}
         crouching={hud.crouching}
         police={police}
-        canEnter={hud.interactPrompt !== null}
+        enter={touchVerb(hud.interactPrompt)}
         cover={hud.inCover ? 'in' : hud.canCover ? 'near' : 'none'}
         aiming={hud.aimHeld}
         lowAmmo={armed && !hud.reloading && hud.ammo <= ({ pistol: 4, carbine: 10, shotgun: 3, unarmed: 0 })[hud.weapon]}
@@ -179,7 +179,7 @@ function PhoneHud({ hud, graphicsOpen, onToggleGraphics, onUpdateGraphics, onPau
           </div>
           <div className="flex items-center gap-2">
             <WantedStars hud={hud} className="flex items-center gap-0.5" />
-            <span data-testid="hud-cash" className="font-display text-xl font-extrabold text-emerald-400 hud-num-stroke leading-none">${hud.cash.toLocaleString()}</span>
+            <span data-testid="hud-cash" className="font-display text-xl font-extrabold text-emerald-400 hud-num-stroke leading-none">{hud.cash.toLocaleString()} DH</span>
           </div>
           {!hud.inVehicle && (
             <button
@@ -226,6 +226,8 @@ function PhoneHud({ hud, graphicsOpen, onToggleGraphics, onUpdateGraphics, onPau
 }
 
 /** "[E] Drive Petit Taxi" without the key nobody has on a phone */
+/** '[E] Open the door' -> 'Open': the word on the yellow touch button */
+const touchVerb = (t: string | null) => (!t || !t.startsWith('[') ? null : /\] (Open|Close|Buy|Fly)\b/.exec(t)?.[1] ?? 'Get in');
 const plain = (t: string) => t.replace(/^\[\w+\] /, '');
 
 function TopButton({ label, onPress, children }: { label: string; onPress: () => void; children: ReactNode }) {
@@ -307,7 +309,7 @@ function DesktopHud({
             <button
               type="button"
               tabIndex={-1}
-              aria-label="Open Solaris Mechanic & GPS Phone"
+              aria-label="Open the phone: map, GPS and mechanic"
               title="Mechanic Delivery & Map [P]"
               onClick={(e) => {
                 e.currentTarget.blur();
@@ -412,7 +414,7 @@ function DesktopHud({
             data-testid="hud-cash"
             className="font-display text-2xl sm:text-4xl font-extrabold tracking-wide text-emerald-400 hud-num-stroke leading-none"
           >
-            ${hud.cash.toLocaleString()}
+            {hud.cash.toLocaleString()} DH
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-medium text-slate-100 hud-text-stroke">
@@ -463,7 +465,7 @@ function DesktopHud({
         <div className="mb-3 flex flex-col items-center gap-1.5">
           <ArrestBar hud={hud} />
 
-          {/* Solaris Customs Interactive Tuning Prompt */}
+          {/* Garage prompt */}
           {hud.customsPrompt && (
             <button
               type="button"

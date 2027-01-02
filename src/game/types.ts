@@ -64,9 +64,6 @@ export type LocomotionState =
 export interface GraphicsSettings {
   bloom: boolean;
   volumetricLight: boolean;
-  interiorMapping: boolean;
-  planarReflections: boolean;
-  wetRoad: boolean;
   dof: boolean;
   motionBlur: boolean;
   exposure: number; // 0.85..1.45
@@ -77,69 +74,19 @@ export interface Vec2 {
   z: number;
 }
 
-export interface AABBCollider {
-  id: string;
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  maxY: number;
-  kind: 'building' | 'prop' | 'wall' | 'water_edge';
-}
-
-export interface BuildingSpec {
-  id: string;
-  x: number;
-  z: number;
-  w: number;
-  d: number;
-  h: number;
-  style: 'skyscraper' | 'artdeco' | 'residential' | 'warehouse' | 'landmark' | 'tower';
-  colorHex: number;
-  accentHex: number;
-  district: string;
-}
-
-export interface StuntRampSpec {
-  id: string;
-  x: number;
-  z: number;
-  width: number;
-  length: number;
-  height: number;
-  heading: number;
-  name: string;
-}
-
-export interface CustomsGarageSpec {
+export interface GarageSpec {
   id: string;
   name: string;
   x: number;
   z: number;
+  /** direction of the open front */
   heading: number;
-}
-
-export interface VehicleSpawnSpec {
-  id: string;
-  name: string;
-  kind: VehicleKind;
-  brand: VehicleBrand;
-  x: number;
-  z: number;
-  heading: number;
-  colorHex: number;
-  maxSpeed: number;
-  accel: number;
-  handling: number;
 }
 
 export interface DistrictInfo {
   id: string;
   name: string;
   subtitle: string;
-  spawnX: number;
-  spawnZ: number;
-  spawnHeading: number;
 }
 
 export interface MissionDef {
@@ -163,7 +110,7 @@ export interface MinimapBlip {
     | 'mission'
     | 'helicopter'
     | 'ped'
-    | 'ramp'
+   
     | 'customs'
     | 'roadblock';
   heading?: number;

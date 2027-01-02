@@ -21,8 +21,8 @@ export class SoundEngine {
 
   public readonly stations = [
     'Radio Off',
-    'Solaris FM · Sunset Synth',
-    'Vice Pulse · Deep Bass',
+    'Oujda FM · Sunset Synth',
+    'Oriental Pulse · Deep Bass',
     'Atlas Beats · Maghreb Drive',
   ];
 

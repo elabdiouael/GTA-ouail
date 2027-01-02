@@ -52,11 +52,16 @@ export async function loadCityTextures(base: string, aniso: number, size: number
   return { sheetColor, sheetData, scanColor, scanData };
 }
 
-export interface CityUniforms { night: { value: number }; sun: { value: THREE.Vector3 } }
+export interface CityUniforms { night: { value: number }; sun: { value: THREE.Vector3 }; /** x, z, radius of the ring in which windows are modelled, and the same for shops */ near: { value: THREE.Vector4 } }
+/** holes: the flat picture of a window is cut away near the player; kit: the modelled window that stands there instead (facadeKit.ts) */
+export type CityPart = 'plain' | 'cut' | 'holes' | 'kit';
 
 const HEAD = /* glsl */ `
   precision highp sampler2DArray;
-  uniform sampler2DArray uSheetC, uSheetD, uScanC, uScanD; uniform float uNight; uniform vec3 uSun; uniform float uMetres[${SCANS}];
+  uniform sampler2DArray uSheetC, uSheetD, uScanC, uScanD; uniform float uNight; uniform vec3 uSun; uniform vec4 uNear; uniform float uMetres[${SCANS}];
+  #ifdef CITY_KIT
+  varying vec3 vFront; varying float vOut;                       // which way the facade looks, how far this point stands out of it
+  #endif
   varying vec2 vFuv; varying vec2 vLay; varying vec3 vFw; varying vec3 vFn;
   float fh(vec2 p){ p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
   #ifdef CITY_LITE
@@ -100,9 +105,20 @@ const COLOR = /* glsl */ `
   #endif
   vec2 sUv = vFuv;
   if (lay < 31.5) {
+    #ifdef CITY_HOLES
+    if (lay < 16.5 && vLay.y < 0.5 && distance(vFw.xz, uNear.xy) < (lay > 8.5 && lay < 13.5 ? uNear.w : uNear.z) && texture(uSheetD, vec3(vFuv, lay)).b * DS - D0 < -0.035) discard;
+    #endif
     #ifdef CITY_RELIEF
     vec2 dx = dFdx(vFuv), dy = dFdy(vFuv);
     float upper = lay < 8.5 ? 9.3 : lay == 18.0 ? 9.6 : 4.0;
+    #ifdef CITY_KIT
+    { vec3 fT = normalize(cross(vec3(0.0, 1.0, 0.0), vFront)), L = vec3(dot(uSun, fT), uSun.y, dot(uSun, vFront)); vec2 scale = vec2(9.6, upper);
+      if (L.z > 0.02) {                                          // sills, shutters and grilles shade what is behind them
+        float sh = 0.0; vec2 dl = L.xy / max(L.z, 0.12) / scale; float span = clamp(0.3 - vOut, 0.0, 0.7);
+        for (int i = 1; i <= 12; i++) { float h = span * float(i) / 12.0, s = textureGrad(uSheetD, vec3(vFuv + dl * h, lay), dx, dy).b * DS - D0; sh = max(sh, smoothstep(0.03, 0.08, s - vOut - h)); }
+        gSun = 1.0 - sh;
+      } }
+    #else
     if (lay < 16.5 && camD < 85.0) {
       vec2 scale = vec2(9.6, upper); vec3 V = cameraPosition - vFw; vec3 vt = normalize(vec3(dot(V, wT), dot(V, wB), dot(V, wN))); float shallow = lay < 8.5 ? 0.6 : 0.30, flatten = smoothstep(0.14, 0.62, vt.z); vt.z = max(vt.z, 0.2);
       float reach = lay < 8.5 ? 0.2 : 0.3, n = mix(26.0, 9.0, vt.z), st = reach / n, z = 0.0, prev = 0.0, dep = 0.0; vec2 du = -vt.xy / vt.z / scale;
@@ -116,6 +132,7 @@ const COLOR = /* glsl */ `
         gSun = 1.0 - sh * smoothstep(85.0, 60.0, camD);
       }
     }
+    #endif
     #endif
     #ifdef CITY_RELIEF
     vec4 c = textureGrad(uSheetC, vec3(sUv, lay), dx, dy), d = textureGrad(uSheetD, vec3(sUv, lay), dx, dy);
@@ -141,6 +158,9 @@ const COLOR = /* glsl */ `
     wall *= 1.0 - 0.26 * smoothstep(0.52, 0.86, fn(vec2(pu.x * 1.7, pu.y * 0.14 + vLay.y * 9.0))) * smoothstep(0.25, 0.7, macro + 0.15);   // rain streaks
     wall = mix(wall, wall * vec3(1.12, 1.09, 1.04) + 0.02, smoothstep(0.60, 0.63, fn(pu * vec2(0.34, 0.42) + vLay.y * 17.0)) * 0.55);          // repainted patches
     base = lay == 19.0 || lay == 22.0 ? c.rgb * vColor.rgb : c.rgb * mix(vec3(1.0), wall, c.a);
+    #ifdef CITY_KIT
+    d.rg = vec2(0.5);                                            // the shape itself carries the light now
+    #endif
     tn.xy = d.rg * 2.0 - 1.0 + (pd.rg * 2.0 - 1.0) * c.a; tn.z = sqrt(max(0.05, 1.0 - dot(tn.xy, tn.xy)));
     if (cutout && lay != 19.0) tn = vec3(0.0, 0.0, 1.0);
     gGlass = d.a; gRough = mix(lay == 21.0 ? 0.95 : 0.62, pd.b, c.a);
@@ -228,17 +248,20 @@ function noiseTexture() {
 }
 
 /** `cut`: for railings, seats, vines and nets, whose holes are cut out by the texture. */
-export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: boolean, lite = false, cut = false): THREE.Material {
+export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: boolean, lite = false, part: CityPart = 'plain'): THREE.Material {
+  const kit = part === 'kit';
   // weak cards skip physically based light and the reflection map: two thirds of the cost of a wall
-  const m = lite ? new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, name: 'oujda_city' }) : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 1, side: THREE.DoubleSide, name: 'oujda_city' });
+  const m = lite ? new THREE.MeshLambertMaterial({ vertexColors: !kit, side: THREE.DoubleSide, name: 'oujda_city' }) : new THREE.MeshStandardMaterial({ vertexColors: !kit, roughness: 1, metalness: 1, side: THREE.DoubleSide, name: 'oujda_city' });
   m.shadowSide = THREE.BackSide;
-  if (cut) m.defines = { ...m.defines, CITY_CUT: '' };
+  if (part !== 'plain') m.defines = { ...m.defines, [`CITY_${part.toUpperCase()}`]: '' };
   setCityDetail(m, relief, lite);
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { uSheetC: { value: tex.sheetColor }, uSheetD: { value: tex.sheetData }, uScanC: { value: tex.scanColor }, uScanD: { value: tex.scanData }, uNoise: { value: noiseTexture() }, uNight: u.night, uSun: u.sun, uMetres: { value: METRES } });
+    Object.assign(s.uniforms, { uSheetC: { value: tex.sheetColor }, uSheetD: { value: tex.sheetData }, uScanC: { value: tex.scanColor }, uScanD: { value: tex.scanData }, uNoise: { value: noiseTexture() }, uNight: u.night, uSun: u.sun, uNear: u.near, uMetres: { value: METRES } });
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute vec2 uv1; varying vec2 vFuv; varying vec3 vFw; varying vec3 vFn; varying vec2 vLay;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFuv = uv * 64.0; vLay = uv1; vFw = (modelMatrix * vec4(position, 1.0)).xyz; vFn = mat3(modelMatrix) * normal;');
+      .replace('#include <common>', `#include <common>\nvarying vec2 vFuv; varying vec3 vFw; varying vec3 vFn; varying vec2 vLay;\n${kit ? 'attribute vec4 aBay; varying vec3 vFront; varying float vOut;' : 'attribute vec2 uv1;'}`)
+      .replace('#include <begin_vertex>', kit
+        ? '#include <begin_vertex>\nvFuv = uv + aBay.xy; vLay = vec2((aBay.z + 0.5) / 64.0, aBay.w); vFw = (instanceMatrix * vec4(position, 1.0)).xyz; vFn = mat3(instanceMatrix) * normal; vFront = normalize(instanceMatrix[2].xyz); vOut = position.z;'
+        : '#include <begin_vertex>\nvFuv = uv * 64.0; vLay = vec2(uv1.x, 1.0 - uv1.y); vFw = (modelMatrix * vec4(position, 1.0)).xyz; vFn = mat3(modelMatrix) * normal;');
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\n${HEAD}`)
       .replace('#include <color_fragment>', COLOR)
@@ -257,19 +280,19 @@ export function createCityMaterial(tex: CityTextures, u: CityUniforms, relief: b
         if (uNight > 0.01) totalEmissiveRadiance += base * vec3(1.0, 0.72, 0.42) * uNight * (0.015 + 0.09 * smoothstep(11.0, 0.0, vFw.y)) * (0.55 + 0.9 * smoothstep(0.35, 0.7, fn(vFw.xz * 0.055)));   // street lighting, without a single lamp to compute
         ${lite ? LITE_GLASS : ''}`);
   };
-  m.customProgramCacheKey = () => 'oujda_city_v6';
+  m.customProgramCacheKey = () => `oujda_city_v9_${part}`;
   return m;
 }
 
 /** Shadow pass for tiles with cut-out layers, so railings and bougainvillea cast their real pattern. */
-export function createCityDepthMaterial(tex: CityTextures): THREE.MeshDepthMaterial {
+export function createCityDepthMaterial(tex: CityTextures, near?: { value: THREE.Vector4 }): THREE.MeshDepthMaterial {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   m.onBeforeCompile = (s) => {
-    s.uniforms.uSheetC = { value: tex.sheetColor };
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n#ifndef USE_UV\nattribute vec2 uv1;\n#endif\nvarying vec2 vCu; varying float vCl;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvCu = uv * 64.0; vCl = uv1.x;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nprecision highp sampler2DArray; uniform sampler2DArray uSheetC; varying vec2 vCu; varying float vCl;')
-      .replace('#include <map_fragment>', '#include <map_fragment>\n{ float l = floor(vCl * 64.0); if ((l == 17.0 || l == 19.0 || l == 21.0 || l == 22.0) && texture(uSheetC, vec3(vCu, l)).a < 0.4) discard; }');
+    s.uniforms.uSheetC = { value: near ? tex.sheetData : tex.sheetColor }; if (near) s.uniforms.uNear = near;
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n#ifndef USE_UV\nattribute vec2 uv1;\n#endif\nvarying vec2 vCu; varying float vCl; varying vec3 vCw;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvCu = uv * 64.0; vCl = uv1.x; vCw = (modelMatrix * vec4(position, 1.0)).xyz; if (uv1.y > 0.5) vCw.x = 1e6;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nprecision highp sampler2DArray; uniform sampler2DArray uSheetC; uniform vec4 uNear; varying vec2 vCu; varying float vCl; varying vec3 vCw;')
+      .replace('#include <map_fragment>', near ? '#include <map_fragment>\n{ float l = floor(vCl * 64.0); if (l < 16.5 && distance(vCw.xz, uNear.xy) < (l > 8.5 && l < 13.5 ? uNear.w : uNear.z) && texture(uSheetC, vec3(vCu, l)).b * 1.1 - 0.8 < -0.035) discard; }' : '#include <map_fragment>\n{ float l = floor(vCl * 64.0); if ((l == 17.0 || l == 19.0 || l == 21.0 || l == 22.0) && texture(uSheetC, vec3(vCu, l)).a < 0.4) discard; }');
   };
-  m.customProgramCacheKey = () => 'oujda_depth_v2';
+  m.customProgramCacheKey = () => (near ? 'oujda_depth_holes2' : 'oujda_depth_v3');
   return m;
 }

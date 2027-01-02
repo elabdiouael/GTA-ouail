@@ -1,34 +1,6 @@
 /** Road-following helpers for traffic and pedestrians. Pure code: no three.js, no DOM. */
 import type { GraphPoint, RoadGraph } from './oujda/roadGraph';
 
-export const SOLARIS_NS = [-352, -264, -88, 0, 88, 176, 264];
-export const SOLARIS_EW = [-176, -88, 0, 88, 176, 264];
-const EW_NAMES = ['Observatory Street', 'Spire Street', 'Atlas Avenue', 'Palais Avenue', 'Marina Street', 'Vice Promenade'];
-const NS_NAMES = ['Runway Road', 'Harbor Road', 'Channel Avenue', 'Solaris Boulevard', 'Palm Avenue', 'Neon Boulevard', 'Bayfront Drive'];
-
-export interface SolarisRoads { firstNode: number; firstEdge: number; nodeCount: number; south: number }
-/** Adds the Solaris street grid to a graph. Blocks holding a stunt ramp or open water are left out. */
-export function addSolarisRoads(g: RoadGraph): SolarisRoads {
-  const firstNode = g.nodes.length, firstEdge = g.edges.length, id: number[][] = [];
-  for (const x of SOLARIS_NS) id.push(SOLARIS_EW.map((z) => g.addNode(x, z)));
-  const o = (name: string) => ({ width: 18, speed: 13, name, big: true });
-  SOLARIS_NS.forEach((x, i) => {
-    for (let j = 1; j < SOLARIS_EW.length; j++) {
-      if ((x === 0 && SOLARIS_EW[j] === 176) || (x === -264 && SOLARIS_EW[j] === -88)) continue;       // stunt ramps
-      g.addEdge(id[i][j - 1], id[i][j], [], o(NS_NAMES[i]));
-    }
-  });
-  SOLARIS_EW.forEach((z, j) => {
-    for (let i = 1; i < SOLARIS_NS.length; i++) {
-      if (SOLARIS_NS[i] === -88 && z !== 0 && z !== 88) continue;                                      // the channel has two bridges
-      if (SOLARIS_NS[i] === 264 && z === 264) continue;                                                // pier ramp
-      g.addEdge(id[i - 1][j], id[i][j], [], o(EW_NAMES[j]));
-    }
-  });
-  g.addEdge(id[3][0], g.addNode(0, -455), [], { width: 14, speed: 14, name: 'Observatory Highway', big: true });
-  return { firstNode, firstEdge, nodeCount: g.nodes.length - firstNode, south: id[3][5] };
-}
-
 const P: GraphPoint = { x: 0, z: 0, dx: 0, dz: 0 }, N: GraphPoint = { x: 0, z: 0, dx: 0, dz: 0 };
 
 /** Signed turn when leaving directed edge d for n: positive = right. */

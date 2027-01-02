@@ -142,9 +142,6 @@ export function MinimapRadar({ hud, onOpenMap, compact = false }: MinimapRadarPr
       } else if (blip.kind === 'helicopter') {
         ctx.fillStyle = '#22d3ee';
         ctx.fillRect(bx - 3.5, by - 3.5, 7, 7);
-      } else if (blip.kind === 'ramp') {
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.55)';
-        ctx.fillRect(bx - 2, by - 2, 4, 4);
       } else if (blip.kind === 'vehicle') {
         ctx.fillStyle = 'rgba(226, 232, 240, 0.65)';
         ctx.beginPath();
@@ -229,7 +226,7 @@ export function MinimapRadar({ hud, onOpenMap, compact = false }: MinimapRadarPr
       {hud.policeEvading && (
         <div className="bg-[#0b0e14]/90 border border-sky-400/50 px-2 py-1">
           <div className="flex items-center justify-between text-[10px] font-bold tracking-wider uppercase text-sky-300 mb-0.5">
-            <span>Evading SC-PD</span>
+            <span>Evading Police</span>
             <span className="font-mono-hud">{Math.round((1 - hud.wantedCooldownRatio) * 100)}%</span>
           </div>
           <div className="h-1 bg-slate-800 overflow-hidden">

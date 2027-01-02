@@ -10,6 +10,8 @@ export interface CircleCollisionResult {
 }
 
 export interface PlayerLocomotionInput {
+  /** 0..1: how much of the usual speed the legs give at the moment */
+  pace?: number;
   vx: number;
   vz: number;
   heading: number;
@@ -52,7 +54,7 @@ export interface PlayerLocomotionOutput {
  * - Crouch stealth gait, high-speed tactical slide, dodge roll & car-hood parkour vaulting
  */
 export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomotionOutput {
-  const { dt } = input;
+  const { dt } = input, pace = input.pace ?? 1;
   const prevSpeed = Math.hypot(input.vx, input.vz), facing = input.aiming || !!input.strafe;
 
   let targetSpeed = 0;
@@ -77,9 +79,9 @@ export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomo
     if (input.inWater) targetSpeed = 3.9;
     else if (input.crouching) targetSpeed = input.aiming ? 2.15 : 2.65;
     else if (input.aiming) targetSpeed = input.sprinting ? 5.2 : 3.45;
-    else if (input.sprinting) targetSpeed = 10.2;
-    else if (input.walking) targetSpeed = 2.65;
-    else targetSpeed = input.strafe ? 3.4 : 6.0;
+    else if (input.sprinting) targetSpeed = 8.3;
+    else if (input.walking) targetSpeed = 1.7;
+    else targetSpeed = input.strafe ? 3.2 : 4.4;
     if (input.strafe && !input.aiming && !input.crouching && !input.inWater) { // nobody runs backwards or sideways as fast as ahead
       const ahead = dirX * Math.sin(input.camYaw) + dirZ * Math.cos(input.camYaw);
       if (input.sprinting) targetSpeed = 3.6 + 4.2 * Math.max(0, Math.min(1, (ahead - 0.2) / 0.5)); else if (ahead < -0.3) targetSpeed *= 0.8;
@@ -114,9 +116,11 @@ export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomo
     ? 15.5
     : 19.0;
 
-  const dampAlpha = 1 - Math.exp(-accelK * dt);
-  const vx = input.vx + (dirX * targetSpeed - input.vx) * dampAlpha;
-  const vz = input.vz + (dirZ * targetSpeed - input.vz) * dampAlpha;
+  // legs can only push so hard: a run takes a few steps to build up and a few to stop
+  targetSpeed *= pace; const most = (!input.grounded ? 7 : input.slideTimer > 0 || input.rollTimer > 0 || input.vaultTimer > 0 ? 60 : pivoting ? 26 : isAccelerating ? (prevSpeed < 2.5 ? 17 : 11) : 21) * dt;
+  const dampAlpha = 1 - Math.exp(-accelK * dt), wantX = (dirX * targetSpeed - input.vx) * dampAlpha, wantZ = (dirZ * targetSpeed - input.vz) * dampAlpha, hold = Math.min(1, most / (Math.hypot(wantX, wantZ) || 1e-6));
+  const vx = input.vx + wantX * hold;
+  const vz = input.vz + wantZ * hold;
   const horizSpeed = Math.hypot(vx, vz);
 
   // Compute heading & angular turn rate
@@ -161,98 +165,6 @@ export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomo
     accelLean,
     horizSpeed,
     pivoting,
-  };
-}
-
-export interface VehicleKinematicsInput {
-  speed: number;
-  heading: number;
-  steerAngle: number;
-  throttle: number; // -1..1
-  steerInput: number; // -1..1
-  handbrake: boolean;
-  nitro: boolean;
-  maxSpeed: number;
-  accel: number;
-  handling: number;
-  dt: number;
-}
-
-export interface VehicleKinematicsOutput {
-  speed: number;
-  heading: number;
-  steerAngle: number;
-  vx: number;
-  vz: number;
-  bodyPitch: number;
-  bodyRoll: number;
-  isDrifting: boolean;
-}
-
-export function stepVehicleKinematics(input: VehicleKinematicsInput): VehicleKinematicsOutput {
-  const { dt, maxSpeed, accel, handling } = input;
-  const effectiveMax = input.nitro ? maxSpeed * 1.28 : maxSpeed;
-  const effectiveAccel = input.nitro ? accel * 1.55 : accel;
-
-  let speed = input.speed;
-  const prevSpeed = speed;
-
-  if (input.throttle > 0.01) {
-    const accelFactor = Math.max(0.22, 1 - Math.max(0, speed) / (effectiveMax * 1.15));
-    speed += input.throttle * effectiveAccel * accelFactor * dt;
-  } else if (input.throttle < -0.01) {
-    if (speed > 1.5) {
-      speed -= effectiveAccel * 1.85 * dt;
-    } else {
-      speed += input.throttle * effectiveAccel * 0.65 * dt;
-    }
-  } else {
-    const drag = Math.sign(speed) * Math.min(Math.abs(speed), (4.5 + Math.abs(speed) * 0.25) * dt);
-    speed -= drag;
-  }
-
-  if (input.handbrake) {
-    const brakeDecel = Math.sign(speed) * Math.min(Math.abs(speed), 19 * dt);
-    speed -= brakeDecel;
-  }
-
-  speed = Math.max(-maxSpeed * 0.35, Math.min(effectiveMax, speed));
-
-  const targetSteer = input.steerInput * 0.52;
-  const steerLerp = 1 - Math.exp(-10 * dt);
-  const steerAngle = input.steerAngle + (targetSteer - input.steerAngle) * steerLerp;
-
-  const absSpeed = Math.abs(speed);
-  const speedTurnScale = Math.min(1, absSpeed / 6.5) * (1 / (1 + absSpeed * 0.016));
-  const driftMultiplier = input.handbrake && absSpeed > 8 ? 1.55 : 1.0;
-  const reverseSign = speed >= -0.05 ? 1 : -1;
-
-  const yawDelta = -steerAngle * handling * speedTurnScale * driftMultiplier * reverseSign * dt;
-  const heading = input.heading + yawDelta;
-
-  const isDrifting =
-    (input.handbrake && absSpeed > 9 && Math.abs(input.steerInput) > 0.2) ||
-    (absSpeed > 26 && Math.abs(steerAngle) > 0.36);
-
-  const forwardX = Math.sin(heading);
-  const forwardZ = Math.cos(heading);
-  const vx = forwardX * speed;
-  const vz = forwardZ * speed;
-
-  const longAccel = (speed - prevSpeed) / Math.max(dt, 0.001);
-  const bodyPitch = Math.max(-0.085, Math.min(0.085, -longAccel * 0.0028));
-  const lateralG = steerAngle * Math.min(absSpeed, 45) * 0.0085 * reverseSign;
-  const bodyRoll = Math.max(-0.14, Math.min(0.14, lateralG * (isDrifting ? 1.35 : 1.0)));
-
-  return {
-    speed,
-    heading,
-    steerAngle,
-    vx,
-    vz,
-    bodyPitch,
-    bodyRoll,
-    isDrifting,
   };
 }
 
@@ -451,156 +363,6 @@ export function resolveVehicleOBBCollision(
     contactZ: bestContactZ,
     damageA,
     damageB,
-  };
-}
-
-export interface VehicleRigidDriveInput {
-  vx: number;
-  vz: number;
-  heading: number;
-  angularVel: number;
-  steerAngle: number;
-  throttle: number;
-  steerInput: number;
-  handbrake: boolean;
-  nitro: boolean;
-  maxSpeed: number;
-  accel: number;
-  handling: number;
-  health?: number;
-  dt: number;
-}
-
-export interface VehicleRigidDriveOutput {
-  vx: number;
-  vz: number;
-  speed: number;
-  heading: number;
-  angularVel: number;
-  steerAngle: number;
-  bodyPitch: number;
-  bodyRoll: number;
-  isDrifting: boolean;
-  gear: number;
-  rpmRatio: number;
-}
-
-/**
- * Upgraded 2D Velocity-Vector Automotive Dynamics with 6-Speed Gearbox Torque Curve,
- * Counter-Steer Drift Stabilization, Burnout Launch, and Engine Health Scaling.
- */
-export function stepVehicleRigidDrive(input: VehicleRigidDriveInput): VehicleRigidDriveOutput {
-  const { dt, maxSpeed, accel, handling } = input;
-  const healthFactor = input.health !== undefined && input.health < 35 ? 0.72 + (input.health / 35) * 0.28 : 1.0;
-  const effectiveMax = (input.nitro ? maxSpeed * 1.3 : maxSpeed) * healthFactor;
-  const effectiveAccel = (input.nitro ? accel * 1.58 : accel) * healthFactor;
-
-  const fx = Math.sin(input.heading);
-  const fz = Math.cos(input.heading);
-  const rx = Math.cos(input.heading);
-  const rz = -Math.sin(input.heading);
-
-  let vFwd = input.vx * fx + input.vz * fz;
-  let vLat = input.vx * rx + input.vz * rz;
-  const prevFwd = vFwd;
-
-  // 6-speed gearbox ratio simulation
-  const speedRatio = Math.max(0, Math.min(1, Math.abs(vFwd) / Math.max(1, maxSpeed)));
-  const gearThresholds = [0, 0.16, 0.34, 0.54, 0.74, 0.9];
-  let gear = vFwd < -0.5 ? -1 : 1;
-  if (gear > 0) {
-    for (let g = 5; g >= 0; g--) {
-      if (speedRatio >= gearThresholds[g]) {
-        gear = g + 1;
-        break;
-      }
-    }
-  }
-  const lowThresh = gear > 0 ? gearThresholds[gear - 1] : 0;
-  const highThresh = gear > 0 && gear < 6 ? gearThresholds[gear] : 1.05;
-  const gearSpan = Math.max(0.1, highThresh - lowThresh);
-  const rpmRatio =
-    gear < 0
-      ? Math.min(1, 0.28 + (Math.abs(vFwd) / (maxSpeed * 0.35)) * 0.65)
-      : Math.min(1, Math.max(0.18, 0.24 + ((speedRatio - lowThresh) / gearSpan) * 0.74 + (input.throttle > 0 ? 0.08 : 0)));
-
-  // Torque boost in lower gears for punchy supercar launch
-  const gearTorque = gear <= 2 ? 1.12 : gear <= 4 ? 1.02 : 0.94;
-
-  if (input.throttle > 0.01) {
-    const accelFactor = Math.max(0.24, 1 - Math.max(0, vFwd) / (effectiveMax * 1.16)) * gearTorque;
-    vFwd += input.throttle * effectiveAccel * accelFactor * dt;
-  } else if (input.throttle < -0.01) {
-    if (vFwd > 1.5) {
-      vFwd -= effectiveAccel * 2.05 * dt;
-    } else {
-      vFwd += input.throttle * effectiveAccel * 0.68 * dt;
-    }
-  } else {
-    const drag = Math.sign(vFwd) * Math.min(Math.abs(vFwd), (4.0 + Math.abs(vFwd) * 0.22) * dt);
-    vFwd -= drag;
-  }
-
-  if (input.handbrake) {
-    const brakeDecel = Math.sign(vFwd) * Math.min(Math.abs(vFwd), 16.5 * dt);
-    vFwd -= brakeDecel;
-  }
-
-  vFwd = Math.max(-maxSpeed * 0.36, Math.min(effectiveMax, vFwd));
-
-  // Speed-sensitive steering angle + quick counter-steer rack response
-  const absFwd = Math.abs(vFwd);
-  const highSpeedLock = 1 / (1 + Math.max(0, absFwd - 28) * 0.008);
-  const targetSteer = input.steerInput * 0.54 * highSpeedLock;
-  const steerAngle = input.steerAngle + (targetSteer - input.steerAngle) * (1 - Math.exp(-12 * dt));
-
-  const speedTurnScale = Math.min(1, absFwd / 5.5) * (1 / (1 + absFwd * 0.014));
-  const driftMult = input.handbrake && absFwd > 7.5 ? 1.55 : 1.0;
-  const reverseSign = vFwd >= -0.05 ? 1 : -1;
-
-  const steerYawRate = -steerAngle * handling * speedTurnScale * driftMult * reverseSign;
-  const angularVel = input.angularVel * Math.exp(-4.8 * dt);
-  const heading = input.heading + (steerYawRate + angularVel) * dt;
-
-  const nFx = Math.sin(heading);
-  const nFz = Math.cos(heading);
-  const nRx = Math.cos(heading);
-  const nRz = -Math.sin(heading);
-
-  const rawVx = fx * vFwd + rx * vLat;
-  const rawVz = fz * vFwd + rz * vLat;
-  const newFwd = rawVx * nFx + rawVz * nFz;
-  const rawLat = rawVx * nRx + rawVz * nRz;
-
-  // Progressive tire lateral slip grip: buttery handbrake power-slides with clean recovery
-  const lateralGrip = input.handbrake ? 1.95 : Math.abs(rawLat) > 4.5 ? 5.6 : 8.2;
-  const dampedLat = rawLat * Math.exp(-lateralGrip * dt);
-
-  const outVx = nFx * newFwd + nRx * dampedLat;
-  const outVz = nFz * newFwd + nRz * dampedLat;
-
-  const isDrifting =
-    Math.abs(dampedLat) > 2.4 ||
-    (input.handbrake && absFwd > 8.5 && Math.abs(input.steerInput) > 0.18) ||
-    (absFwd > 25 && Math.abs(steerAngle) > 0.35);
-
-  const longAccel = (newFwd - prevFwd) / Math.max(dt, 0.001);
-  const bodyPitch = Math.max(-0.095, Math.min(0.095, -longAccel * 0.0028));
-  const lateralG = steerAngle * Math.min(absFwd, 45) * 0.0082 * reverseSign + dampedLat * 0.014;
-  const bodyRoll = Math.max(-0.16, Math.min(0.16, lateralG));
-
-  return {
-    vx: outVx,
-    vz: outVz,
-    speed: newFwd,
-    heading,
-    angularVel,
-    steerAngle,
-    bodyPitch,
-    bodyRoll,
-    isDrifting,
-    gear,
-    rpmRatio,
   };
 }
 

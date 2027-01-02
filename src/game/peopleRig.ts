@@ -6,6 +6,7 @@
  * All clips and characters share the same bone frames (tools/characters/bones.py), so clip rotations apply directly to every body.
  * Eyes, lids, jaw, lips and brows are animated in peopleDetail.ts, which also closes the hands around props.
  */
+import { P, Ragdoll, Surroundings } from './ragdoll';
 import { WHEEL } from './cockpit';
 import { ownDepth } from './frame';
 import * as THREE from 'three';
@@ -30,11 +31,21 @@ export interface HumanoidMotionContext {
   rollProgress: number; slideProgress: number; vaultProgress: number; knockdownProgress: number;
   /** exact pitch of the weapon (down is positive), sideways lean of the torso while peeking */
   aimPitch?: number; lean?: number; cover?: CoverStance | null;
+  /** fists up, arms in front of the face, limping (0..1) */
+  fight?: boolean; block?: boolean; hurt?: boolean;
 }
+/** Blows and other things done once, from motion capture. `limb`: left hand, right hand, left foot, right foot; `hit`: when it lands, as a share of the take. */
+export interface Strike { clip: string; limb: 0 | 1 | 2 | 3; hit: number; rate: number; from: number; to: number; damage: number; force: number; high: number }
+export const STRIKES: Record<'jab' | 'jab2' | 'cross' | 'hook' | 'hook2' | 'left' | 'kick' | 'frontkick' | 'roundhouse', Strike> = {
+  jab: { clip: 'act_jab', limb: 0, hit: 0.42, rate: 1.35, from: 0.1, to: 0.8, damage: 11, force: 1.5, high: 1 }, jab2: { clip: 'act_jab2', limb: 0, hit: 0.47, rate: 1.4, from: 0.1, to: 0.8, damage: 11, force: 1.5, high: 1 },
+  cross: { clip: 'act_cross', limb: 1, hit: 0.45, rate: 1.3, from: 0.06, to: 0.86, damage: 19, force: 2.4, high: 1 }, hook: { clip: 'act_hook', limb: 1, hit: 0.38, rate: 1.15, from: 0, to: 0.85, damage: 24, force: 3, high: 1 },
+  hook2: { clip: 'act_hook2', limb: 1, hit: 0.38, rate: 1.2, from: 0, to: 0.8, damage: 22, force: 2.8, high: 1 }, left: { clip: 'act_straight', limb: 0, hit: 0.32, rate: 1.25, from: 0, to: 0.7, damage: 18, force: 2.3, high: 1 },
+  kick: { clip: 'act_kick', limb: 3, hit: 0.42, rate: 1.45, from: 0.05, to: 0.95, damage: 26, force: 4, high: 0.55 }, frontkick: { clip: 'act_frontkick', limb: 3, hit: 0.5, rate: 1.25, from: 0.05, to: 0.95, damage: 30, force: 5, high: 0.75 },
+  roundhouse: { clip: 'act_roundhouse', limb: 3, hit: 0.41, rate: 1.25, from: 0, to: 0.95, damage: 38, force: 5.5, high: 0.9 } };
 /** The player seen from inside: where the eyes look, relative to the body, and how fast the view swings (for the lag of the gun). */
 export interface Eyes { yaw: number; pitch: number; swingX: number; swingY: number }
 /** What a bystander is busy with while standing or walking. */
-export type Activity = 'none' | 'phone' | 'call' | 'talk' | 'sit' | 'cower' | 'handsup' | 'dance' | 'lean' | 'carry' | 'clap' | 'wave';
+export type Activity = 'none' | 'phone' | 'call' | 'talk' | 'sit' | 'cower' | 'handsup' | 'dance' | 'lean' | 'carry' | 'clap' | 'wave' | 'film';
 
 export const CIVILIANS = ['youssef', 'karim', 'fatima', 'said', 'salma', 'brahim', 'khadija', 'haj', 'imane', 'mbarek', 'nora', 'amine', 'meryem', 'omar', 'zineb', 'hamid', 'hanane', 'tarik', 'sara', 'driss', 'leila', 'mehdi', 'aicha', 'anas', 'hassan', 'ilyas', 'jamal', 'rachid', 'nabil', 'moussa', 'kamal'] as const;
 export type CastName = (typeof CIVILIANS)[number] | 'hero' | 'police' | 'policewoman' | 'swat';
@@ -47,6 +58,8 @@ export interface HumanoidAppearance {
   heightScale?: number;
   seed?: number;
 }
+/** what the seat does to whoever sits in it: push forwards and to the left (m/s²), how far into a gear change (1 to 0) */
+export interface RideFeel { dt: number; ax: number; ay: number; shift: number; speed: number }
 export interface HumanoidRig {
   root: THREE.Group;
   bodyScaleGroup: THREE.Group;
@@ -56,11 +69,11 @@ export interface HumanoidRig {
   /** people who talk to each other share `group`; `turn` tells them apart, so one speaks while the other listens */
   group: number; turn: number;
   /** comfortable walking speed, m/s */
-  readonly pace: number;
+  readonly pace: number; readonly female: boolean;
   setMotionContext: (ctx: HumanoidMotionContext) => void;
   applyPose: (pose: HumanoidPose, dt: number) => void;
   /** `bar`: height and distance of the grips when it is a handlebar and not a wheel */
-  setSeatedPose: (steerAngle?: number, driver?: boolean, bar?: readonly [number, number]) => void;
+  setSeatedPose: (steerAngle?: number, driver?: boolean, bar?: readonly [number, number], feel?: RideFeel) => void;
   /** acts out one moment of a scene; the root is moved along */
   act: (b: Puppet, dt: number, scared?: number) => void;
   /** left and right hand goals, null when free */
@@ -76,6 +89,24 @@ export interface HumanoidRig {
   setWeapon: (weapon: WeaponId) => void;
   triggerMuzzleFlash: () => void;
   triggerHitFlinch: (pitchKick?: number, yawKick?: number) => void;
+  /** a blow from a direction (world, m/s): the torso gives way and springs back */
+  shove: (x: number, z: number, high?: number) => void;
+  /** starts a one-shot take; returns how long it lasts (s), 0 when not loaded yet */
+  play: (clip: string, o?: { rate?: number; from?: number; to?: number; fade?: number }) => number;
+  /** the running take and how far it is (share of the whole clip) */
+  readonly playing: string | null; readonly played: number;
+  stop: () => void;
+  /** how far the take has moved the body over the ground since last asked (world, m) */
+  travel: (out: { x: number; z: number }) => void;
+  /** goes limp; a push in m/s at a point of the body */
+  fall: (x: number, y: number, z: number, at?: P, velocity?: { x: number; y: number; z: number }, tone?: number) => void;
+  readonly body: Ragdoll | null;
+  /** one step of lying or falling, instead of `applyPose`; the root follows the hips */
+  tumble: (dt: number, w: Surroundings) => void;
+  /** back on the feet at once, nothing going on any more */
+  reset: () => void;
+  /** gets up from where it lies; returns the seconds it takes */
+  rise: () => number;
   updateMuzzleFlash: (dt: number) => void;
   dispose: () => void;
 }
@@ -117,7 +148,7 @@ const POOLS: Record<string, string[]> = {
   talk: ['gestic_talk_neutral_01', 'gestic_talk_neutral_02', 'gestic_talk_neutral_03', 'gestic_talk_relaxed_01', 'gestic_talk_relaxed_02', 'gestic_talk_excited_01'],
   listen: ['gestic_listen_neutral_01', 'gestic_listen_neutral_02', 'gestic_listen_relaxed_01', 'gestic_listen_accept_01'],
   laugh: ['gestic_laugh_low', 'gestic_laugh_loud'], phone: ['cell_phone_textmessage'], call: ['cell_phone_talk_01'], carry: ['hold_bag_idle'],
-  sit: ['sit_chair_idle_neutral_01', 'sit_chair_idle_look_around', 'sit_chair_idle_waiting_01'], dance: ['dancing_neutral', 'dancing_cool'], cower: ['crouch_idle'], clap: ['claphands_01'], wave: ['wave_01'],
+  sit: ['sit_chair_idle_neutral_01', 'sit_chair_idle_look_around', 'sit_chair_idle_waiting_01'], dance: ['dancing_neutral', 'dancing_cool'], cower: ['crouch_idle'], clap: ['claphands_01'], film: ['take_picture'], wave: ['wave_01'],
 };
 /** own walk of a person and its natural speed (m/s) for a leg of 0.79 m */
 const WALKS_M = [['walk_neutral_01', 1.0], ['walk_cool_01', 1.05], ['walk_neutral_02', 1.33], ['walk_neutral_02', 1.33], ['walk_fast_01', 1.5]] as const, WALKS_F = [['walk_neutral_01', 1.2], ['walk_neutral_02', 1.31], ['walk_neutral_02', 1.31], ['walk_fast_01', 1.52]] as const;
@@ -332,16 +363,16 @@ const DYES_F = [0x6e2f45, 0x394a6b, 0xb58a93, 0xc7b08a, 0x2b2f3c, 0x7c8f78, 0x8a
 const FEMALE = new Set<string>(['fatima', 'khadija', 'salma', 'imane', 'nora', 'meryem', 'zineb', 'hanane', 'sara', 'aicha', 'leila', 'policewoman']);
 let castCursor = 0;
 
-interface Look { dye: THREE.Vector4; scarf: THREE.Vector4; median: THREE.Vector2; tone: number; sway: THREE.Vector3; cut: { value: THREE.Vector2 } }
+interface Look { dye: THREE.Vector4; scarf: THREE.Vector4; median: THREE.Vector2; tone: number; sway: THREE.Vector3; /** own body seen through its own eyes: nothing above this height, nothing nearer than this, except the arm from this far out */ cut: { value: THREE.Vector3 } }
 function personMaterial(skin: Skin, look: Look): THREE.MeshStandardMaterial {
   const m = new THREE.MeshStandardMaterial({ map: skin.hi ?? skin.map, normalMap: skin.normal, normalScale: new THREE.Vector2(1, 1), alphaTest: 0.42, shadowSide: THREE.FrontSide, roughness: 0.88, metalness: 0, name: 'person' });
   m.onBeforeCompile = (s) => {
     s.uniforms.uDye = { value: look.dye }; s.uniforms.uScarf = { value: look.scarf }; s.uniforms.uMedian = { value: look.median }; s.uniforms.uTone = { value: look.tone }; s.uniforms.uSway = { value: look.sway }; s.uniforms.uCut = look.cut;
     // vertex colour: r eyeball, g hair card, b how freely it swings, a head
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 color; uniform vec3 uSway; varying vec3 vPart; varying float vTall;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPart = color.rga; vTall = position.y;')
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 color; uniform vec3 uSway; varying vec3 vPart; varying vec2 vTall;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvPart = color.rga; vTall = vec2(position.y, abs(position.x));')
       .replace('#include <skinning_vertex>', '#include <skinning_vertex>\ntransformed += uSway * color.b * (0.75 + 0.5 * sin(position.x * 61.0 + position.y * 37.0));');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uDye, uScarf; uniform vec2 uMedian; uniform float uTone; uniform vec2 uCut; varying vec3 vPart; varying float vTall;')
-      .replace('#include <map_fragment>', `if (uCut.x < 9.0) { float near = length(vViewPosition); if (vTall > uCut.x || vPart.x > 0.5 || vPart.y > 0.5 || near < uCut.y || (!gl_FrontFacing && near < 0.5)) discard; } vec4 tx = texture2D(map, vMapUv); bool eye = vPart.x > 0.5, hair = vPart.y > 0.5; float skin = 0.0, gloss = 0.0;
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 uDye, uScarf; uniform vec2 uMedian; uniform float uTone; uniform vec3 uCut; varying vec3 vPart; varying vec2 vTall;')
+      .replace('#include <map_fragment>', `if (uCut.x < 9.0) { float near = length(vViewPosition); if (vTall.x > uCut.x || vPart.x > 0.5 || vPart.y > 0.5 || near < (vTall.y > uCut.z ? 0.07 : uCut.y) || (!gl_FrontFacing && near < 0.5)) discard; } vec4 tx = texture2D(map, vMapUv); bool eye = vPart.x > 0.5, hair = vPart.y > 0.5; float skin = 0.0, gloss = 0.0;
         #ifdef USE_NORMALMAP_TANGENTSPACE
           vec3 nt = texture2D(normalMap, vNormalMapUv).xyz; gloss = nt.z;
         #endif
@@ -392,9 +423,10 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   const tmp = Array.from({ length: ALL }, () => new THREE.Quaternion()), body52 = Array.from({ length: ALL }, () => new THREE.Quaternion()), tmpHip = new THREE.Vector3();
   let disposed = false, ctx: HumanoidMotionContext | null = null, time = rnd(4) * 20, phase = rnd(5), seated = false, steer = 0, driver = true, speed = 0, bar: readonly [number, number] | undefined;
   let mode = '', fade = 1; const from = Array.from({ length: N }, () => new THREE.Quaternion()), fromHip = new THREE.Vector3(), reach: HumanoidRig['reach'] = [null, null];
-  const w = { cover: 0, low: 0, blind: 0, tilt: 0, move: 0, aim: 0, crouch: 0, air: 0, special: 0, act: 0, over: 0, hipYaw: 0, lean: 0, look: 0, lookP: 0, melee: 0, turn: 0 };
-  const cut = { value: new THREE.Vector2(99, 0) }, eyeL = new THREE.Vector3(0, 1.6, 0.1); let neckY = 1.48, eyeSet = false;
-  let flinchP = 0, flinchY = 0, lastAct: Activity = 'none';
+  const w = { cover: 0, low: 0, blind: 0, tilt: 0, move: 0, aim: 0, crouch: 0, air: 0, special: 0, act: 0, over: 0, hipYaw: 0, lean: 0, look: 0, lookP: 0, melee: 0, turn: 0, fight: 0, block: 0, pivot: 0 };
+  const cut = { value: new THREE.Vector3(99, 0, 0.3) }, eyeL = new THREE.Vector3(0, 1.6, 0.1); let neckY = 1.48, eyeSet = false;
+  let flinchP = 0, flinchY = 0, lastAct: Activity = 'none'; const sway2 = { x: 0, z: 0, vx: 0, vz: 0, y: 0, vy: 0 };   // torso on a spring
+  const shot = { clip: null as Clip | null, name: null as string | null, t: 0, rate: 1, to: 1, fade: 0.1, k: 0 }, gone = { x: 0, z: 0 }, lastHip = new THREE.Vector3(); let body: Ragdoll | null = null, ladderHurt: { c: Clip; v: number }[] = [], ladderSound: { c: Clip; v: number }[] = [];
   const stoop = cast === 'haj' ? 0.10 : 0, elder = cast === 'haj' || cast === 'mbarek' || cast === 'khadija', own = look.isProtagonist || look.isPolice || look.isSwat ? (['walk_neutral_02', 1.33] as const) : elder ? (['walk_slow_01', female ? 0.89 : 0.82] as const) : (female ? WALKS_F : WALKS_M)[Math.floor(rnd(14) * (female ? WALKS_F : WALKS_M).length)];
 
   Promise.all([loadCast(cast).catch(() => loadCast('youssef')), loadClips()]).then(([src, cl]) => {
@@ -425,6 +457,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     sample(cl[`${g}_idle_neutral_01`], 0, tmp, pose.hip, leg, ankle); for (let b = 0; b < N; b++) pose.local[b].copy(tmp[b]); restHip = pose.hip.y; pose.fk(); stand = pose.world.map((x) => x.clone());
     // from a stroll to a sprint: neighbours on this ladder are blended, so feet and speed always agree
     for (const n of [`${g}_${own[0]}`, `${g}_walk_fast_01`, 'm_run_slow_01', `${g}_run_neutral_01`, 'm_run_fast_01']) { const c = cl[n], v = (c.stride * leg) / c.dur; if (!ladder.length || v > ladder[ladder.length - 1].v + 0.12) ladder.push({ c, v }); }
+    ladderSound = ladder; for (const n of ['f_walk_injured', `${g}_run_injured`]) { const c = cl[n]; if (c) ladderHurt.push({ c, v: (c.stride * leg) / c.dur }); }
     detail = new PersonDetail(body, FINGER_BONES.map((b) => body.getObjectByName(b) ?? null), sway, seed);
     guns.pistol.scale.setScalar(1.1);
     const hand = bones[B.RightHand]; hand.add(gun, phone, bag);
@@ -438,7 +471,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   const enter = (m: string) => { if (m === mode || !bones) return; if (mode) { for (let i = 0; i < N; i++) from[i].copy(bones[i].quaternion); fromHip.copy(bones[0].position); fade = m === 'seat' && rigApi.eyes ? 0.6 : 0; } mode = m; };
   const write = (dt: number) => {
     if (!bones || !pose) return;
-    if (fade < 1) { fade = Math.min(1, fade + dt / 0.2); const k = 1 - smooth(fade); for (let i = 0; i < N; i++) pose.local[i].slerp(from[i], k); pose.hip.lerp(fromHip, k); pose.fk(); }
+    if (fade < 1) { fade = Math.min(1, fade + dt / 0.2);  const k = 1 - smooth(fade); for (let i = 0; i < N; i++) pose.local[i].slerp(from[i], k); pose.hip.lerp(fromHip, k); pose.fk(); }
     for (let i = 0; i < N; i++) bones[i].quaternion.copy(pose.local[i]); bones[0].position.copy(pose.hip);
   };
   /** World to character space (before the figure's own scale). */
@@ -471,7 +504,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   }
   /** The eyes ride on the head; a part of the bobbing is taken out, as the brain does. */
   const look2 = (dt: number, tight: boolean) => {
-    const e = rigApi.eyes; const up = seated ? 0 : smooth(w.aim), far = weapon === 'carbine' || weapon === 'shotgun'; cut.value.set(e ? neckY - 0.11 * up : 99, far && !seated ? 0.24 + 0.08 * up : 0.19); if (!e || !pose) { eyeSet = false; return; }
+    const e = rigApi.eyes; const up = seated ? 0 : smooth(w.aim), far = weapon === 'carbine' || weapon === 'shotgun'; cut.value.set(e ? neckY - 0.11 * up : 99, far && !seated ? 0.24 + 0.08 * up : 0.19, far && !seated ? 0.46 : 0.3); if (!e || !pose) { eyeSet = false; return; }
     const down = Math.max(0, Math.sin(e.pitch)), f = 0.095 + 0.075 * down, h = pose.pos[B.Head], x = h.x + Math.sin(e.yaw) * f, y = h.y + 0.085 - 0.03 * down, z = h.z + Math.cos(e.yaw) * f;
     if (!eyeSet || tight || Math.hypot(x - eyeL.x, y - eyeL.y, z - eyeL.z) > 0.6) eyeL.set(x, y, z); else { const k = 1 - Math.exp(-16 * dt), v = 1 - Math.exp(-11 * dt); eyeL.x += (x - eyeL.x) * k; eyeL.z += (z - eyeL.z) * k; eyeL.y += (y - eyeL.y) * v; }
     eyeSet = true;
@@ -489,12 +522,28 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     gun.quaternion.copy(pose.world[B.RightHand]).invert().multiply(Q[7].setFromRotationMatrix(m));
   };
 
+  /** where each hand holds the rim, and how far it is through taking a new grip (1 = holding) */
+  let feel: RideFeel | undefined; const hold = [{ at: 0, from: 0, to: 0, t: 1 }, { at: 0, from: 0, to: 0, t: 1 }]; let rim = 0;
+  /** Hand over hand: both follow the wheel; one that gets too far from its place lets go and takes hold again further back. */
+  function turnWheel(angle: number, dt: number) {
+    const d = angle - rim; rim = angle;
+    hold.forEach((h, i) => {
+      if (h.t < 1) { h.t = Math.min(1, h.t + dt / 0.24); const e = h.t * h.t * (3 - 2 * h.t); h.at = h.from + (h.to - h.from) * e; return; }
+      h.at += d; if (Math.abs(h.at) > 4) h.at = clamp(rim, -0.9, 0.9);
+      const idle = Math.abs(d) < 0.25 * dt && Math.abs(rim) < 0.5 && Math.abs(h.at - rim) > 0.3;
+      if ((Math.abs(h.at) > 1.0 || idle) && hold[1 - i].t >= 1) { h.from = h.at; h.to = idle ? rim : -Math.sign(h.at) * 0.3; h.t = 0; }
+      h.at = clamp(h.at, -1.5, 1.5);
+    });
+  }
   function seat() {
     if (!pose || !clips) return;
     enter('seat'); const p = pose, k = 1 / size; time += 0.016;
     for (let b = 0; b < N; b++) { const par = PARENT[b]; p.local[b].copy(stand[b]); if (par >= 0) p.local[b].premultiply(Q[0].copy(stand[par]).invert()); }
     p.hip.set(0, 0.13 * k, 0); p.fk();
     p.turn(B.Hips, AX, bar ? 0.02 : -0.24); p.turn(B.Spine1, AX, bar ? (bar[1] > 0.7 ? 0.5 : bar[1] > 0.55 ? 0.24 : 0.06) : 0.10); p.turn(B.Neck, AX, 0.12); p.turn(B.Head, AY, driver ? -steer * 0.4 : Math.sin(time * 0.3 + seed) * 0.35);
+    const dt = feel?.dt ?? 0.016, press = 1 - Math.exp(-7 * dt); w.lean += ((feel ? clamp(feel.ay * 0.013, -0.13, 0.13) : 0) - w.lean) * press; w.tilt += ((feel ? clamp(-feel.ax * 0.011, -0.05, 0.11) : 0) - w.tilt) * press;
+    if (Math.abs(w.lean) + Math.abs(w.tilt) > 0.001) { p.turn(B.Spine, AZ, bar ? -w.lean * 0.5 : w.lean); p.turn(B.Spine, AX, w.tilt); p.turn(B.Neck, AZ, -w.lean * 0.55); p.turn(B.Head, AX, -w.tilt * 0.5); }
+    if (driver && !bar) turnWheel(steer * WHEEL.ratio, dt);
     for (const s of ['Left', 'Right']) {
       const sx = s === 'Left' ? 1 : -1, h = p.pos[B[s + 'UpLeg']];
       p.reach(B[s + 'UpLeg'], V[9].set(h.x + sx * 0.05, h.y - 0.24, h.z + 0.66), V[10].set(sx * 0.25, 1, 0.35));
@@ -503,8 +552,10 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
         const u = 1 / (size * 0.88); p.reach(B[s + 'Arm'], V[9].set(sx * 0.335 * u, (bar[0] + 0.055) * u, (bar[1] - 0.05) * u), V[10].set(sx * 0.9, -1, -0.3));
         setHand(sx > 0 ? 0 : 1, D1.set(sx * 0.12, -0.3, 1), D2.set(0, -1, -0.3), 1);
       } else if (driver) {
-        const a = clamp(steer * WHEEL.ratio, -1.25, 1.25) + (s === 'Left' ? 0 : Math.PI) + 0.25 * sx, u = 1 / (size * 0.88), rr = WHEEL.r + 0.012, up = Math.sin(a) * rr, ct = Math.cos(WHEEL.tilt), st = Math.sin(WHEEL.tilt);   // the wrist stays on the driver's side of the rim
-        p.reach(B[s + 'Arm'], V[9].set(Math.cos(a) * rr * u, (WHEEL.y + up * ct + 0.075 * st) * u, (WHEEL.z + up * st - 0.085 * ct) * u), V[10].set(sx * 0.6, -1, -0.2));
+        const H = hold[sx > 0 ? 0 : 1], off = H.t < 1 ? Math.sin(H.t * Math.PI) : 0, a = H.at + (s === 'Left' ? 0 : Math.PI) + 0.25 * sx, u = 1 / (size * 0.88), rr = WHEEL.r + 0.012 + off * 0.045, up = Math.sin(a) * rr, ct = Math.cos(WHEEL.tilt), st = Math.sin(WHEEL.tilt);   // the wrist stays on the driver's side of the rim
+        p.reach(B[s + 'Arm'], V[9].set(Math.cos(a) * rr * u, (WHEEL.y + up * ct + 0.075 * st) * u, (WHEEL.z + up * st - 0.085 * ct - off * 0.03) * u), V[10].set(sx * 0.6, -1, -0.2));
+        const gear = s === 'Right' && feel ? Math.sin(Math.min(1, feel.shift) * Math.PI) ** 0.7 : 0;      // the hand drops to the gear lever and comes back
+        if (gear > 0.01) { p.reach(B.RightArm, V[9].lerp(V[11].set(-0.34 * u, 0.1 * u, (0.3 + (feel!.shift > 0.5 ? 0.04 : -0.03)) * u), gear), V[10].set(-0.6, -1, -0.2)); setHand(1, D1.set(0, -0.35, 1), D2.set(0, -1, -0.3), 1); continue; }
         setHand(sx > 0 ? 0 : 1, D1.set(-Math.sin(a) * sx * 0.35, Math.cos(a) * sx * 0.35 + 0.2, 1), D2.set(-Math.cos(a), -Math.sin(a), 0.1), 1);
       } else { p.reach(B[s + 'Arm'], V[9].set(sx * 0.13, h.y + 0.10, h.z + 0.32), V[10].set(sx * 0.7, -1, -0.4)); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.15, -0.1, 1), D2.set(0, -1, 0), 1); }
     }
@@ -559,6 +610,77 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     orientGun(d);
   }
 
+  /** First person: both fists in front of the face; the one that strikes shoots out along the line of sight, hooks come in from the side. */
+  function fistsInView(e: Eyes, k: number) {
+    if (!pose) return; const cp = Math.cos(e.pitch), F = new THREE.Vector3(Math.sin(e.yaw) * cp, -Math.sin(e.pitch), Math.cos(e.yaw) * cp), X = new THREE.Vector3(Math.cos(e.yaw), 0, -Math.sin(e.yaw)), U = new THREE.Vector3().crossVectors(F, X);
+    const st = shot.name ? Object.values(STRIKES).find((q) => q.clip === shot.name) : undefined, b = w.block, step = phase * Math.PI * 2, amp = w.move, breath = Math.sin(time * 2.1) * 0.004;
+    for (const i of [0, 1] as const) {
+      const sx = i ? -1 : 1, mine = st && st.limb === i ? st : null, other = st && st.limb !== i, c = st ? (shot.t - st.hit) * (shot.clip!.dur / shot.rate) : 0;      // seconds to or since the hit
+      let out = 0, side = 0; if (mine) { out = c < 0 ? Math.max(0, 1 + c / 0.13) ** 1.6 : Math.max(0, 1 - c / 0.24) ** 1.3; if (mine.clip.startsWith('act_hook')) side = Math.sin(Math.min(1, out) * Math.PI * 0.8) * 0.2; else if (c < -0.1) out = -0.12 * Math.min(1, (-c - 0.1) / 0.1); }
+      const kick = st && st.limb > 1 ? 1 : 0, r = sx * (0.155 - b * 0.055 + side + kick * 0.06) * (1 - 0.75 * Math.max(0, out)), u = -0.145 + b * 0.085 + (i ? -0.015 : 0.01) + breath * sx + Math.sin(step + i * Math.PI) * 0.014 * amp + Math.max(0, out) * 0.135 - kick * 0.07 - (other ? 0.01 : 0) + clamp(e.swingY, -0.04, 0.04), f = 0.34 + (i ? 0 : 0.05) - b * 0.09 + out * 0.19;
+      const at = eyeL.clone().addScaledVector(F, f).addScaledVector(X, r + clamp(e.swingX, -0.05, 0.05)).addScaledVector(U, u); if (out > 0.05) pose.turn(B.Spine1, AY, -sx * 0.45 * out * k);
+      pose.reach(i ? B.RightArm : B.LeftArm, at, V[11].set(sx * (0.6 - b * 0.35), -1, -0.15), k); const str = Math.max(0, out); setHand(i, D1.copy(F).multiplyScalar(0.55 + str).addScaledVector(U, 0.8 - 0.1 * str + b * 0.4).addScaledVector(X, -sx * (0.25 + side * 2)), D2.copy(X).multiplyScalar(-sx * (1 - 0.7 * str)).addScaledVector(U, -str).addScaledVector(F, str * 0.45 - b * 0.6), k);
+    }
+  }
+  const startShot = (name: string, rate = 1, start = 0, to = 1, fadeIn = 0.1) => {
+    const c = clips?.[name]; if (!c || !pose) return 0;
+    if (shot.k > 0.3) { mode = 'walk'; enter('shot'); mode = 'walk'; }       // from one blow straight into the next
+    Object.assign(shot, { clip: c, name, t: start, rate, to, fade: fadeIn }); sample(c, Math.min(start, 0.999), tmp, lastHip, leg, ankle); return ((to - start) * c.dur) / rate;
+  };
+  /** The running take over whatever the body was doing; its steps move the person. */
+  function oneShot(dt: number) {
+    const c = shot.clip; if (c && shot.t >= shot.to) { shot.clip = null; shot.name = null; }
+    if (shot.clip) shot.t = Math.min(shot.to, shot.t + (dt * shot.rate) / shot.clip.dur);
+    const left = shot.clip ? ((shot.to - shot.t) * shot.clip.dur) / shot.rate : 0, goal = shot.clip && left > 0.16 ? 1 : 0; shot.k += clamp(goal - shot.k, -dt / 0.17, dt / shot.fade);
+    if (!c || shot.k < 0.004 || !pose) return;
+    sample(c, Math.min(shot.t, 0.999), tmp, tmpHip, leg, ankle); const dx = (tmpHip.x - lastHip.x) * size, dz = (tmpHip.z - lastHip.z) * size, sn = Math.sin(root.rotation.y), cs = Math.cos(root.rotation.y);
+    gone.x += dx * cs + dz * sn; gone.z += dz * cs - dx * sn; lastHip.copy(tmpHip); const k = smooth(shot.k);
+    for (let b = 0; b < N; b++) pose.local[b].slerp(tmp[b], k); tmpHip.x = tmpHip.z = 0; pose.hip.lerp(tmpHip, k);
+  }
+
+  // ---------------------------------------------------------------- falling and lying
+  const JOINT: [P, string][] = [[P.HipL, 'LeftUpLeg'], [P.HipR, 'RightUpLeg'], [P.ShL, 'LeftArm'], [P.ShR, 'RightArm'], [P.ElL, 'LeftForeArm'], [P.HaL, 'LeftHand'], [P.ElR, 'RightForeArm'], [P.HaR, 'RightHand'], [P.KnL, 'LeftLeg'], [P.FoL, 'LeftFoot'], [P.KnR, 'RightLeg'], [P.FoR, 'RightFoot']];
+  const basis = (x: THREE.Vector3, y: THREE.Vector3, out: THREE.Quaternion) => { const z = new THREE.Vector3().crossVectors(x, y).normalize(), yy = y.clone().normalize(), xx = new THREE.Vector3().crossVectors(yy, z); return out.setFromRotationMatrix(new THREE.Matrix4().makeBasis(xx, yy, z)); };
+  let hipRest: THREE.Quaternion | null = null, chestRest = new THREE.Quaternion(), hipOff = new THREE.Vector3(), headTip = new THREE.Vector3();
+  function limp(vx: number, vy: number, vz: number, tone: number) {
+    if (!pose || !clips) return; if (!mode) { for (let b = 0; b < N; b++) { const par = PARENT[b]; pose.local[b].copy(stand[b]); if (par >= 0) pose.local[b].premultiply(Q[0].copy(stand[par]).invert()); } pose.hip.set(0, restHip, 0); pose.fk(); }
+    root.updateWorldMatrix(true, false); const at = new Float32Array(P.Count * 3), v = new THREE.Vector3(), k = size * bodyScaleGroup.scale.x;
+    const put = (i: P, q: THREE.Vector3) => { v.copy(q).multiplyScalar(k); root.localToWorld(v); v.toArray(at, i * 3); };
+    for (const [i, n] of JOINT) put(i, pose.pos[B[n]]);
+    headTip.set(0, 0.1, 0.02); put(P.Head, V[9].copy(headTip).applyQuaternion(pose.world[B.Head]).add(pose.pos[B.Head])); body = new Ragdoll(at, vx, vy, vz, tone); body.crumple(Math.min(1, 1.3 - tone * 0.45));
+    if (!hipRest) {                                                // how the torso bones sit between hips and shoulders when standing straight
+      const keep = pose.local.map((q) => q.clone()), hip = pose.hip.clone(); for (let b = 0; b < N; b++) { const par = PARENT[b]; pose.local[b].copy(stand[b]); if (par >= 0) pose.local[b].premultiply(Q[0].copy(stand[par]).invert()); } pose.fk(); const q = pose.pos;
+      const mid = V[9].copy(q[B.LeftUpLeg]).add(q[B.RightUpLeg]).multiplyScalar(0.5).clone(), up = V[10].copy(q[B.LeftArm]).add(q[B.RightArm]).multiplyScalar(0.5).sub(mid).clone();
+      hipRest = basis(V[11].copy(q[B.LeftUpLeg]).sub(q[B.RightUpLeg]), up, new THREE.Quaternion()).invert().multiply(stand[B.Hips]); chestRest = basis(V[11].copy(q[B.LeftArm]).sub(q[B.RightArm]), up, new THREE.Quaternion()).invert().multiply(stand[B.Spine2]);
+      hipOff = q[B.Hips].clone().sub(mid).applyQuaternion(stand[B.Hips].clone().invert()); for (let b = 0; b < N; b++) pose.local[b].copy(keep[b]); pose.hip.copy(hip); pose.fk();
+    }
+  }
+  /** Bones follow the points of the falling body. */
+  function drape() {
+    if (!pose || !body || !hipRest) return; const g = (i: P) => inside(body!.p[i * 3], body!.p[i * 3 + 1], body!.p[i * 3 + 2], new THREE.Vector3()), q = Array.from({ length: P.Count }, (_, i) => g(i));
+    const hipMid = q[P.HipL].clone().add(q[P.HipR]).multiplyScalar(0.5), shMid = q[P.ShL].clone().add(q[P.ShR]).multiplyScalar(0.5), up = shMid.clone().sub(hipMid);
+    const hq = basis(q[P.HipL].clone().sub(q[P.HipR]), up, new THREE.Quaternion()).multiply(hipRest), cq = basis(q[P.ShL].clone().sub(q[P.ShR]), up, new THREE.Quaternion()).multiply(chestRest);
+    for (let b = 0; b < N; b++) { const par = PARENT[b]; pose.local[b].copy(stand[b]); if (par >= 0) pose.local[b].premultiply(Q[0].copy(stand[par]).invert()); }
+    pose.local[0].copy(hq); pose.hip.copy(hipMid).add(V[9].copy(hipOff).applyQuaternion(hq)); pose.fk();
+    const rel = new THREE.Quaternion(); for (const [b, k] of [[B.Spine, 0.33], [B.Spine1, 0.6], [B.Spine2, 1]] as const) { rel.copy(pose.world[b]).slerp(Q[7].copy(cq).multiply(Q[6].copy(stand[B.Spine2]).invert()).multiply(stand[b]), k); pose.setWorld(b, rel.clone()); }
+    const aim = (b: number, tip: THREE.Vector3, to: THREE.Vector3) => { const a = V[9].copy(tip).sub(pose!.pos[b]).normalize(), t = V[10].copy(to).sub(pose!.pos[b]); if (t.lengthSq() < 1e-6) return; pose!.setWorld(b, new THREE.Quaternion().setFromUnitVectors(a, t.normalize()).multiply(pose!.world[b])); };
+    aim(B.Neck, V[11].copy(headTip).applyQuaternion(pose.world[B.Head]).add(pose.pos[B.Head]), q[P.Head]);
+    for (const [a, c, m, e] of [['LeftArm', 'LeftForeArm', P.ElL, P.HaL], ['RightArm', 'RightForeArm', P.ElR, P.HaR], ['LeftUpLeg', 'LeftLeg', P.KnL, P.FoL], ['RightUpLeg', 'RightLeg', P.KnR, P.FoR]] as [string, string, P, P][]) { aim(B[a], pose.pos[B[c]], q[m]); aim(B[c], pose.pos[B[c] + 1], q[e]); }
+    for (const f of [B.LeftFoot, B.RightFoot]) pose.local[f].multiply(Q[7].setFromAxisAngle(AX, 0.25)); pose.fk();
+  }
+  function tumble(dt: number, w2: Surroundings) {
+    if (!body || !pose) return; if (body.asleep && mode === 'limp' && fade >= 1) return;
+    body.step(dt, w2); const c = body.frame().c; root.position.set(c[0], w2.floor(c[0], c[2]), c[2]); gun.visible = phone.visible = bag.visible = false; enter('limp'); fade = 1; drape();
+    if (detail) { detail.want[0] = detail.want[1] = HAND.relaxed; detail.talking = detail.laughing = 0; detail.scared = body.age < 1 ? 1 : 0; } look2(dt, true); write(dt); finish(dt);
+  }
+  function rise() {
+    if (!body || !pose || !clips || !bones) return 0; const up = body.faceUp, lies = body.lies, name = up ? 'act_up_back' : rnd(21) < 0.5 ? 'act_up_front' : 'act_up_front2', c = clips[name]; body = null; if (!c) return 0;
+    // turn the figure so that the take starts lying the way the body lies, without the body itself moving
+    const was = root.rotation.y, now = lies + (up ? Math.PI : 0), d = Q[7].setFromAxisAngle(AY, was - now); root.rotation.y = now;
+    bones[0].quaternion.premultiply(d); bones[0].position.applyQuaternion(d); mode = 'limp'; enter('walk'); fade = -1.2;             // slower than an ordinary change of mind
+    shot.k = 1; Object.assign(shot, { clip: c, name, t: 0, rate: up ? 1.7 : 1.45, to: 1, fade: 0.01 }); sample(c, 0, tmp, lastHip, leg, ankle); speed = 0; return c.dur / shot.rate;
+  }
+
   function update(dt: number, hp: HumanoidPose | null) {
     if (!pose || !clips || !player) return;
     const c = ctx, v = c?.horizSpeed ?? 0, loc = c?.locomotion ?? 'idle', act = rigApi.activity; time += dt;
@@ -580,6 +702,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     if (still > 0.004 || w.over > 0.01) player!.sample(body52, pose.hip);
     for (let b = 0; b < N; b++) pose.local[b].copy(body52[b]);
     // ---- walking and running
+    ladder = c?.hurt && ladderHurt.length > 1 ? ladderHurt : ladderSound;
     const back = (c?.forwardNorm ?? 1) < -0.12 ? -1 : 1, top = ladder.length - 1; let i = 0; while (i < top - 1 && speed > ladder[i + 1].v) i++;
     const u = smooth((speed - ladder[i].v) / (ladder[i + 1].v - ladder[i].v)), stride = (ladder[i].c.stride * (1 - u) + ladder[i + 1].c.stride * u) * leg * size * Math.max(1, speed / ladder[top].v);
     phase += (back * v * dt) / stride;
@@ -594,7 +717,22 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
       }
       for (let b = 0; b < N; b++) pose.local[b].copy(body52[b]);
     }
+    // turning while standing: small steps on the spot
+    const spin = v < 0.3 && !sp && act === 'none' ? clamp(Math.abs(c?.turnRate ?? 0) / 2.6 - 0.2, 0, 1) : 0; approach('pivot', spin, 9, dt);
+    if (w.pivot > 0.02) { phase += dt * (1.1 + w.pivot * 0.5); sample(ladderSound[0].c, phase, tmp, tmpHip, leg, ankle); const k = w.pivot * 0.62 * still; for (let b = 0; b < N; b++) if (isLeg(b)) pose.local[b].slerp(tmp[b], k); pose.hip.lerp(tmpHip, k * 0.6); }
+    approach('fight', (c?.fight || c?.block) && !sp ? 1 : 0, 9, dt); approach('block', c?.block && !shot.clip ? 1 : 0, 16, dt);
+    if (w.fight > 0.01 && clips.act_box) { sample(clips.act_box, time / clips.act_box.dur, tmp, tmpHip, leg, ankle); const k = w.fight * (1 - w.move); for (let b = 0; b < N; b++) pose.local[b].slerp(tmp[b], isLeg(b) ? k : w.fight * 0.85); tmpHip.x = tmpHip.z = 0; pose.hip.lerp(tmpHip, k); }
     if (guarded > 0.01) { sample(clips.guard, time / clips.guard.dur, tmp, tmpHip, leg, ankle); const k = guarded * (1 - w.move); for (let b = 0; b < N; b++) pose.local[b].slerp(tmp[b], isLeg(b) ? k : guarded * 0.8); pose.hip.lerp(tmpHip, k); }
+    const fists = w.fight * (1 - shot.k);
+    if (fists > 0.02) {                                            // fists by the chin; crossed in front of the face to block
+      pose.fk(); const hd = pose.pos[B.Head].clone(), ch = pose.pos[B.Spine2], f = V[7].set(0, 0, 1).applyQuaternion(Q[7].copy(pose.world[B.Spine2]).multiply(Q[6].copy(stand[B.Spine2]).invert())).setY(0).normalize().clone(), l = new THREE.Vector3(f.z, 0, -f.x), b = w.block, bob = Math.sin(time * 5.2) * 0.012;
+      for (const i of [0, 1] as const) {
+        const sx = i ? -1 : 1, lead = i ? 0 : 1; V[9].copy(ch).setY(hd.y - 0.1 + b * 0.1 + bob * (i ? 1 : -1)).addScaledVector(f, 0.24 + lead * 0.12 - b * 0.08).addScaledVector(l, sx * (0.11 - b * 0.045));
+        pose.reach(i ? B.RightArm : B.LeftArm, V[9], V[11].copy(l).multiplyScalar(sx * (0.45 - b * 0.4)).setY(-1), fists); setHand(i, D1.copy(f).multiplyScalar(0.35 - b * 0.3).addScaledVector(l, -sx * 0.25).setY(1), D2.copy(l).multiplyScalar(-sx).addScaledVector(f, -b), fists);
+      }
+      if (b > 0.02) { pose.turn(B.Spine1, AX, 0.16 * b); pose.turn(B.Neck, AX, 0.2 * b); }
+    }
+    oneShot(dt);
     if (sp || w.special > 0.02) { if (hp) special(hp); }
     pose.fk();
     const calm = 1 - w.special;
@@ -624,7 +762,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     approach('look', clamp(hp?.headYaw ?? 0, -0.9, 0.9), 7, dt); approach('lookP', clamp(hp?.headPitch ?? 0, -0.5, 0.5), 7, dt);
     if (!sp) { pose.turn(B.Neck, AY, w.look * 0.4); pose.turn(B.Head, AY, w.look * 0.55); pose.turn(B.Head, AX, w.lookP * 0.6); }
     // ---- activities that need the hands in an exact place
-    const a = w.act; phone.visible = (act === 'phone' || act === 'call') && a > 0.3; bag.visible = act === 'carry';
+    const a = w.act; phone.visible = (act === 'phone' || act === 'call' || act === 'film') && a > 0.3; bag.visible = act === 'carry';
     if (a > 0.02 && calm > 0.5) {
       const ch = pose.pos[B.Spine2], hd = pose.pos[B.Head];
       if (act === 'handsup') { for (const sx of [1, -1]) { const s = pose.pos[sx > 0 ? B.LeftArm : B.RightArm]; pose.reach(sx > 0 ? B.LeftArm : B.RightArm, V[9].set(s.x + sx * 0.14, hd.y + 0.16 + Math.sin(time * 9 + sx) * 0.008, s.z + 0.06), V[11].set(sx, -0.6, -0.3), a); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.12, 1, 0.05), D2.set(0, 0, 1), a); } }
@@ -632,20 +770,12 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
       else if (act === 'cower') { pose.turn(B.Neck, AX, 0.35, a); for (const sx of [1, -1]) { pose.reach(sx > 0 ? B.LeftArm : B.RightArm, V[9].copy(pose.pos[B.Head]).add(V[10].set(sx * 0.11, 0.15 + Math.sin(time * 17) * 0.006, 0.03)), V[11].set(sx, 0, 0.7), a); setHand(sx > 0 ? 0 : 1, D1.set(-sx * 0.7, 0.3, -0.6), D2.set(-sx * 0.4, -1, 0), a); } }
       else if (act === 'lean') { pose.turn(B.Hips, AX, -0.13, a); pose.reach(B.RightArm, V[9].set(female ? 0.045 : 0.12, ch.y - 0.06, ch.z + 0.2), V[11].set(-1, -0.6, 0.1), a); pose.reach(B.LeftArm, V[9].set(female ? -0.03 : -0.10, ch.y - 0.01, ch.z + 0.23), V[11].set(1, -0.6, 0.1), a); }
     }
-    // ---- melee
-    const mp = loc === 'melee' && hp ? 1 : 0; approach('melee', mp, 26, dt);
-    if (w.melee > 0.03 && hp) {
-      const ch = pose.pos[B.Spine2], strikeR = clamp(-hp.rightShoulderX / 1.6, 0, 1) * (1 - clamp(-hp.rightElbowX / 2.2, 0, 1)), strikeL = clamp(-hp.leftShoulderX / 1.6, 0, 1) * (1 - clamp(-hp.leftElbowX / 2.2, 0, 1));
-      pose.turn(B.Spine1, AY, (strikeR - strikeL) * 0.6, w.melee);
-      pose.reach(B.RightArm, V[9].set(-0.14 + strikeR * 0.12, ch.y + 0.12 + strikeR * 0.06, ch.z + 0.26 + strikeR * 0.42), V[11].set(-0.6, -1, 0), w.melee); pose.reach(B.LeftArm, V[9].set(0.14 - strikeL * 0.12, ch.y + 0.14 + strikeL * 0.04, ch.z + 0.28 + strikeL * 0.40), V[11].set(0.6, -1, 0), w.melee);
-      setHand(1, D1.set(0.05, 0.25 - strikeR * 0.25, 1), D2.set(0.8, -0.6 * strikeR, 0), w.melee); setHand(0, D1.set(-0.05, 0.25 - strikeL * 0.25, 1), D2.set(-0.8, -0.6 * strikeL, 0), w.melee);
-      if (hp.rightHipX < -0.9) { const h = pose.pos[B.RightUpLeg]; pose.reach(B.RightUpLeg, V[9].set(h.x, h.y - 0.05, h.z + 0.85), V[11].set(0, 1, 0.3), w.melee); }
-    }
     // ---- pressed against a wall with empty hands: palms on it
     if (w.cover > 0.05 && weapon === 'unarmed' && calm > 0.5) for (const i of [0, 1] as const) { const sx = i ? -1 : 1, h = pose.pos[B.Hips], k = w.cover * (1 - 0.6 * w.move); pose.reach(i ? B.RightArm : B.LeftArm, V[9].set(h.x + sx * 0.36, h.y + 0.1 + 0.2 * w.low, h.z - 0.13), V[11].set(sx, 0.2, -0.4), k); setHand(i, D1.set(sx * 0.35, -1, 0), D2.set(0, 0, -1), k); }
     // ---- weapon
-    const armed = weapon !== 'unarmed' && w.special < 0.6, long = weapon === 'carbine' || weapon === 'shotgun'; gun.visible = armed && !seated;
+    const armed = weapon !== 'unarmed' && w.special < 0.6 && shot.k < 0.5, long = weapon === 'carbine' || weapon === 'shotgun'; gun.visible = armed && !seated;
     look2(dt, false);
+    if (!armed && rigApi.eyes && w.cover < 0.3 && calm > 0.5) { const fs = Math.max(w.fight, shot.name && STRIKES[shot.name.slice(4) as 'jab'] ? shot.k : 0) * (shot.name?.startsWith('act_up') || shot.name?.startsWith('act_roll') ? 0 : 1); if (fs > 0.02) fistsInView(rigApi.eyes, smooth(fs)); }
     if (armed && rigApi.eyes && w.cover * (1 - w.aim) <= 0.3) gunInView(rigApi.eyes, c?.recoil ?? 0, long);
     else if (armed) {
       const k = w.aim, pitch = c?.aimPitch ?? (hp ? clamp(hp.headPitch * 1.2, -0.7, 0.7) : 0), rec = c?.recoil ?? 0, dir = V[8].set(0, Math.sin(-pitch) + rec * 0.05, Math.cos(pitch)).normalize().clone();
@@ -676,14 +806,18 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
       } else orientGun(V[7].copy(pose.pos[B.RightHand]).sub(pose.pos[B.RightForeArm]).normalize().clone());
     }
     // ---- flinch
+    {
+      const s2 = sway2, n = Math.max(1, Math.ceil(dt / 0.02)), h = dt / n; for (let i2 = 0; i2 < n; i2++) { s2.vx += (-150 * s2.x - 15 * s2.vx) * h; s2.vz += (-150 * s2.z - 15 * s2.vz) * h; s2.vy += (-130 * s2.y - 14 * s2.vy) * h; s2.x += s2.vx * h; s2.z += s2.vz * h; s2.y += s2.vy * h; }
+      if (Math.abs(s2.x) + Math.abs(s2.z) + Math.abs(s2.y) > 0.003) { const a2 = clamp(s2.z, -0.7, 0.7), b2 = clamp(s2.x, -0.7, 0.7); pose.turn(B.Spine, AX, a2 * 0.5); pose.turn(B.Spine1, AX, a2 * 0.5); pose.turn(B.Spine, AZ, -b2 * 0.5); pose.turn(B.Spine1, AZ, -b2 * 0.5); pose.turn(B.Spine1, AY, clamp(s2.y, -0.8, 0.8)); pose.turn(B.Neck, AX, a2 * 0.5); pose.turn(B.Head, AX, a2 * 0.4); pose.turn(B.Head, AY, clamp(s2.y, -0.8, 0.8) * 0.7); }
+    }
     flinchP *= Math.exp(-7 * dt); flinchY *= Math.exp(-7 * dt);
     if (Math.abs(flinchP) + Math.abs(flinchY) > 0.004) { pose.turn(B.Spine1, AX, flinchP); pose.turn(B.Spine1, AY, flinchY); pose.turn(B.Head, AX, -flinchP * 0.6); }
     // ---- fingers and face
     if (detail) {
       let L: HandPose | null = null, R: HandPose | null = null;                // null: the fingers come from the mocap
-      if (a > 0.35) { if (act === 'phone' || act === 'call') R = HAND.phone; else if (act === 'handsup') L = R = HAND.open; else if (act === 'cower') L = R = HAND.flat; else if (act === 'carry') R = HAND.hook; else if (act === 'lean') L = R = HAND.loose; }
+      if (a > 0.35) { if (act === 'phone' || act === 'call' || act === 'film') R = HAND.phone; else if (act === 'handsup') L = R = HAND.open; else if (act === 'cower') L = R = HAND.flat; else if (act === 'carry') R = HAND.hook; else if (act === 'lean') L = R = HAND.loose; }
       if (w.special > 0.4 || air) L = R = HAND.open;
-      if (w.melee > 0.2) L = R = HAND.fist;
+      if (w.fight > 0.3 || (shot.name && !shot.name.startsWith('act_up') && !shot.name.startsWith('act_roll'))) L = R = HAND.fist; else if (shot.clip) L = R = HAND.open;
       if (armed) { R = HAND.pistol; if (long || w.aim > 0.3 || w.cover > 0.4 || rigApi.eyes) L = w.blind > 0.5 ? HAND.loose : HAND.support; }
       detail.want[0] = L; detail.want[1] = R; detail.talking = (act === 'talk' && mine && !joke) || act === 'call' ? a * (act === 'call' ? 0.8 : 1) : 0; detail.laughing = act === 'talk' && joke ? a : 0; detail.scared = act === 'cower' || act === 'handsup' || (v > 4 && !look.isProtagonist && !look.isPolice && !look.isSwat) ? 1 : 0;
     }
@@ -692,7 +826,7 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
   }
 
   const rigApi: HumanoidRig = {
-    root, bodyScaleGroup, contactShadow, cast, activity: 'none', group: seed >> 1, turn: seed & 1, pace: own[1] * (0.94 + rnd(18) * 0.16),
+    root, bodyScaleGroup, contactShadow, cast, female, activity: 'none', group: seed >> 1, turn: seed & 1, pace: own[1] * (0.94 + rnd(18) * 0.16),
     setMotionContext: (c) => { ctx = c; },
     reach, act: (b, dt, scared = 0) => { seated = false; puppet(b, Math.min(dt, 0.1), scared); },
     joint: (n, out) => { if (!pose) return out.copy(root.position).setY(root.position.y + 1.3); out.copy(pose.pos[B[n]]).multiplyScalar(size * bodyScaleGroup.scale.x).applyAxisAngle(AY, root.rotation.y); return out.add(root.position); },
@@ -705,10 +839,15 @@ export function createHumanoidRig(look: HumanoidAppearance, contactShadowMap: TH
     },
     muzzle: (out) => guns.flash.getWorldPosition(out),
     applyPose: (p, dt) => { seated = false; update(Math.min(dt, 0.1), p); },
-    setSeatedPose: (s = 0, d = true, b) => { seated = true; steer = s; driver = d; bar = b; contactShadow.visible = false; bodyScaleGroup.scale.setScalar(0.88); gun.visible = phone.visible = bag.visible = false; seat(); },
+    setSeatedPose: (s = 0, d = true, b, f) => { seated = true; feel = f; steer = s; driver = d; bar = b; contactShadow.visible = false; bodyScaleGroup.scale.setScalar(0.88); gun.visible = phone.visible = bag.visible = false; seat(); },
     setWeapon: (id) => { weapon = id; guns.pistol.visible = id === 'pistol'; guns.carbine.visible = id === 'carbine'; guns.shotgun.visible = id === 'shotgun'; guns.flash.position.set(0, id === 'pistol' ? 0.058 : 0.065, id === 'pistol' ? 0.2 : 0.68); },
     triggerMuzzleFlash: () => { flashT = 0.05; guns.flash.visible = true; guns.flash.rotation.z = Math.random() * 6; guns.flash.scale.setScalar((weapon === 'shotgun' ? 1.6 : 0.8 + Math.random() * 0.5) * (rigApi.eyes ? 0.5 : 1)); },
     triggerHitFlinch: (p = -0.34, y = (Math.random() - 0.5) * 0.45) => { flinchP = p; flinchY = y; },
+    shove: (x, z, high = 1) => { const a = -root.rotation.y, lx = x * Math.cos(a) + z * Math.sin(a), lz = z * Math.cos(a) - x * Math.sin(a); sway2.vx += lx * 1.9 * high; sway2.vz += lz * 1.9 * high; sway2.vy += (Math.random() < 0.5 ? -1 : 1) * Math.hypot(x, z) * 1.3 * high; },
+    play: (n, o) => startShot(n, o?.rate, o?.from, o?.to, o?.fade), get playing() { return shot.name; }, get played() { return shot.t; }, stop: () => { shot.to = Math.min(shot.to, shot.t); },
+    travel: (out) => { out.x = gone.x; out.z = gone.z; gone.x = gone.z = 0; },
+    fall: (x, y, z, at = P.ShL, v, tone = 1) => { shot.clip = null; shot.name = null; shot.k = 0; if (!body) limp(v?.x ?? 0, v?.y ?? 0, v?.z ?? 0, tone); body?.hit(at, x, y, z); },
+    get body() { return body; }, tumble, rise, reset: () => { body = null; shot.clip = null; shot.name = null; shot.k = 0; gone.x = gone.z = 0; Object.assign(sway2, { x: 0, z: 0, vx: 0, vz: 0, y: 0, vy: 0 }); mode = ''; fade = 1; },
     updateMuzzleFlash: (dt) => { if (flashT > 0 && (flashT -= dt) <= 0) guns.flash.visible = false; },
     dispose: () => { disposed = true; if (material) { skin?.users.delete(material); material.dispose(); } root.removeFromParent(); },
   };

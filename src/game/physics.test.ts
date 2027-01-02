@@ -10,49 +10,8 @@ import {
   resolveVehicleOBBCollision,
   shouldPoliceExitVehicle,
   stepPlayerLocomotion,
-  stepVehicleKinematics,
-  stepVehicleRigidDrive,
   stepWantedSystem,
 } from './physics';
-
-test('vehicle kinematics accelerates, steers, drifts, and applies nitro boost cleanly', () => {
-  let state = {
-    speed: 0,
-    heading: 0,
-    steerAngle: 0,
-    throttle: 1,
-    steerInput: 0.6,
-    handbrake: false,
-    nitro: true,
-    maxSpeed: 60,
-    accel: 25,
-    handling: 2.8,
-    dt: 0.05,
-  };
-  let last = stepVehicleKinematics(state);
-  for (let i = 0; i < 40; i++) {
-    last = stepVehicleKinematics({
-      ...state,
-      speed: last.speed,
-      heading: last.heading,
-      steerAngle: last.steerAngle,
-    });
-  }
-  assert.ok(last.speed > 40, 'Vehicle should reach high speed under nitro throttle');
-  assert.notEqual(last.heading, 0, 'Vehicle should turn when steering');
-  assert.ok(Math.abs(last.bodyRoll) > 0.02, 'Vehicle should exhibit cornering body roll');
-
-  const drift = stepVehicleKinematics({
-    ...state,
-    speed: 25,
-    heading: 0,
-    steerAngle: 0.4,
-    steerInput: 1,
-    handbrake: true,
-    nitro: false,
-  });
-  assert.equal(drift.isDrifting, true, 'Handbrake turn at speed triggers drifting');
-});
 
 test('wanted system escalates stars with heat and cools down when evading police', () => {
   let wanted = { stars: 0, heat: 0, cooldownTimer: 0, spotted: false };
@@ -165,27 +124,6 @@ test('OBB car-to-car collision separates bumpers cleanly, transfers momentum, an
   // Immediately re-checking collision after separation should report zero overlap!
   const after = resolveVehicleOBBCollision(carA, carB);
   assert.equal(after.hit, false, 'Separated OBBs must never remain clipping inside each other');
-});
-
-test('rigid-body vehicle drive preserves crash sideways skid and damps lateral slip via tire grip', () => {
-  const skid = stepVehicleRigidDrive({
-    vx: 10, // Hit sideways!
-    vz: 18,
-    heading: 0,
-    angularVel: 1.5,
-    steerAngle: 0,
-    throttle: 0.5,
-    steerInput: 0,
-    handbrake: false,
-    nitro: false,
-    maxSpeed: 64,
-    accel: 28,
-    handling: 2.9,
-    dt: 0.05,
-  });
-  assert.ok(skid.vx > 5 && skid.vx < 10, 'Tire lateral grip should partially damp sideways skid without teleporting');
-  assert.ok(Math.abs(skid.angularVel) < 1.5, 'Tire friction should gradually damp crash spin rate');
-  assert.equal(skid.isDrifting, true, 'Heavy lateral velocity registers as drifting/skidding');
 });
 
 test('tactical police pursuit brakes cleanly instead of slamming into rear bumper when close', () => {
@@ -478,25 +416,7 @@ test('upgraded humanoid poses (crouch, slide, vault, knockdown, 3-hit combo) pro
   assert.ok(ragdoll.pelvisY < 0.25, 'Ragdoll knockdown settles cleanly near ground level');
 });
 
-test('6-speed gearbox shifts up at high speed, roadblock holds position, and stealth crouch reduces police sight range', () => {
-  const highSpeedDrive = stepVehicleRigidDrive({
-    vx: 0,
-    vz: 58,
-    heading: 0,
-    angularVel: 0,
-    steerAngle: 0,
-    throttle: 1,
-    steerInput: 0,
-    handbrake: false,
-    nitro: false,
-    maxSpeed: 72,
-    accel: 32,
-    handling: 3.0,
-    dt: 0.05,
-  });
-  assert.ok(highSpeedDrive.gear >= 5, 'High forward velocity should shift into 5th or 6th gear');
-  assert.ok(highSpeedDrive.rpmRatio > 0.2 && highSpeedDrive.rpmRatio <= 1, 'RPM ratio stays normalized');
-
+test('roadblock holds position, and stealth crouch reduces police sight range', () => {
   const roadblockCmd = computePolicePursuitSteering({
     px: 0,
     pz: 100,

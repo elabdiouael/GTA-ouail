@@ -3,6 +3,7 @@
 - **Oujda map data**: © OpenStreetMap contributors, Overture Maps Foundation, [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). `public/world/oujda/city.json` is a derived database under the same licence. Keep the attribution visible on the title screen and the GPS map.
 - **People and their motion capture**: [Microsoft Rocketbox Avatar Library](https://github.com/microsoft/Microsoft-Rocketbox), MIT licence, Copyright (c) 2020 Microsoft Corporation. Bodies, textures and animations were converted, reduced and recoloured for this game (`tools/characters/`).
   Logos that are part of the original clothing textures belong to their owners.
+- **Blows, kicks, rolls, getting up** (`act_*` in `clips.bin`): [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/), created with funding from NSF EIA-0196217, free to use; BVH conversion by Bruce Hahne, taken from [una-dinosauria/cmu-mocap](https://github.com/una-dinosauria/cmu-mocap).
 - **Armed stance**: from the Soldier example model of [three.js](https://github.com/mrdoob/three.js) (Mixamo).
 - **Faces, fingers, hair movement**: blinking, gaze, speech, smiles and hand poses are made for this game (`src/game/peopleDetail.ts`).
 - **Oujda buildings, facades, gardens, shop and home interiors, vehicles and props**: generated for this project with Blender, see `tools/`. Shop names and the brands on the goods are made up.

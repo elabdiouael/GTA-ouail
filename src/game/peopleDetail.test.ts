@@ -38,9 +38,9 @@ test('motion capture: unit rotations, closed loops and walks that cover ground',
   for (const [n, c] of Object.entries(clips)) {
     for (const [q, w] of [[c.q, 22], [c.fingers, 30]] as [Int16Array | null, number][]) if (q) {
       for (let i = 0; i < q.length; i += 4 * 37) { const l = Math.hypot(q[i], q[i + 1], q[i + 2], q[i + 3]) / 32767; assert.ok(Math.abs(l - 1) < 0.01, `${n} ${l}`); }
-      const last = q.length - w * 4; for (let k = 0; n !== 'guard' && w === 22 && k < w * 4; k += 4) { const d = Math.abs(q[k] * q[last + k] + q[k + 1] * q[last + k + 1] + q[k + 2] * q[last + k + 2] + q[k + 3] * q[last + k + 3]) / 32767 ** 2; assert.ok(d > 0.985, `${n} bone ${k / 4} jumps at the seam: ${d}`); }
+      const last = q.length - w * 4; for (let k = 0; n !== 'guard' && !/^act_(?!box)/.test(n) && w === 22 && k < w * 4; k += 4) { const d = Math.abs(q[k] * q[last + k] + q[k + 1] * q[last + k + 1] + q[k + 2] * q[last + k + 2] + q[k + 3] * q[last + k + 3]) / 32767 ** 2; assert.ok(d > 0.985, `${n} bone ${k / 4} jumps at the seam: ${d}`); }
     }
-    if (/_(walk|run)_/.test(n)) assert.ok(c.stride / c.dur > 0.6 && c.low > 0.1, n); else assert.ok(c.low > 0.08 && c.low < 0.16, n);
+    if (/_(walk|run)_/.test(n)) assert.ok(c.stride / c.dur > 0.6 && c.low > 0.1, n); else if (!n.startsWith('act_')) assert.ok(c.low > 0.08 && c.low < 0.16, n);
   }
   for (const [g, names] of [['m', ['walk_slow_01', 'walk_neutral_02', 'run_neutral_01', 'run_fast_01']], ['f', ['walk_slow_01', 'walk_neutral_02', 'run_neutral_01']]] as const) for (let i = 1; i < names.length; i++) { const v = (x: string) => clips[`${g}_${x}`].stride / clips[`${g}_${x}`].dur; assert.ok(v(names[i]) > v(names[i - 1]), names[i]); }
 });

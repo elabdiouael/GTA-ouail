@@ -1,3 +1,4 @@
+import { CarState, drive, gripOf, newCarState, suspend } from './carDynamics';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
@@ -47,7 +48,6 @@ import {
   resolveVehicleOBBCollision,
   shouldPoliceExitVehicle,
   stepPlayerLocomotion,
-  stepVehicleRigidDrive,
   stepWantedSystem,
 } from './physics';
 import { createProceduralTextures } from './textures';
@@ -56,7 +56,7 @@ import { Cover, CoverWorld, Edge, Peek, coverPoint, findCover, peekFrom, slideCo
 import { Body, Cab, DURATION, IN, V3, doorStep, draggedOut, getIn, getOut, mirrored, openDoor, pullOut, turnTo, wayToDoor } from './carScene';
 import { BodyTarget, CarTarget, GUNS, Ray, hitCar, pickTarget, scatter, spreadOf, trace } from './combat';
 import { BARS, Cockpit } from './cockpit';
-import { Activity, CoverStance, Eyes, HumanoidMotionContext, HumanoidRig, createHumanoidRig, preloadPeople, setPeopleQuality } from './peopleRig';
+import { Activity, CoverStance, Eyes, HumanoidMotionContext, HumanoidRig, createHumanoidRig, preloadPeople, setPeopleQuality, STRIKES } from './peopleRig';
 import { QUALITY, Quality, detectQuality } from './quality';
 import { VEHICLE_SPECS, VehicleRig, createVehicleRig, preloadVehicles, setHeadlightBeams, setVehicleQuality } from './vehicleModels';
 import { RoadGraph, Route } from './oujda/roadGraph';
@@ -68,6 +68,10 @@ import { GpsNavigator } from './gps';
 import { RouteGuide } from './routeGuide';
 import { ParkedCar, ParkedCars } from './parkedCars';
 import { clearFraction, collideCar, collideWorld, limitX, limitZ } from './worldCollision';
+import { Brawler, Blow, Swing, isKick, lunge, nextBlow, reachOf, swing } from './brawl';
+import { Officer, accuracy, along, station } from './officer';
+import { P as Point, Surroundings } from './ragdoll';
+import { GunEffects } from './gunEffects';
 import { buildSky } from './sky';
 import { SoundEngine } from './audio';
 
@@ -127,6 +131,10 @@ interface VehicleEntity {
   stunTimer: number;
   smokeTimer: number;
   grounded: boolean;
+  /** tyres, gearbox and springs */
+  car: CarState; skid?: number;
+  /** the officers inside are about to get out */
+  disembark?: boolean; lookIn?: number; sees?: boolean;
 }
 
 type EntryPhase = 'approach' | 'open' | 'drag' | 'threat' | 'enter' | 'exit';
@@ -167,10 +175,16 @@ interface PedEntity {
   fleeing: boolean;
   hp: number;
   maxHp: number;
-  koTimer: number;
-  knockdownProgress: number;
-  telegraphTimer: number;
-  fireCooldown: number;
+  /** seconds left on the ground, and of those the ones spent getting up; `dead`: stays there */
+  koTimer: number; rising: number; dead: boolean;
+  /** how fast the legs carry him, m/s */
+  vx: number; vz: number;
+  swing: Swing | null; foe: Brawler | null; cop: Officer | null;
+  /** seconds he is busy with having been hit */
+  stagger: number;
+  /** a clear view of the player, looked up a few times a second */
+  sees: boolean; lookIn: number; route: Route | null; routeIn: number; goal: { x: number; z: number; low: boolean; until: number } | null; goalIn?: number;
+  recoil?: number; /** turned towards the fight while it lasts */ watch?: boolean;
   strafeSign: number;
   laserLine?: THREE.Line;
   /** sidewalk being followed; `side` is metres right of the centre line */
@@ -299,8 +313,13 @@ export class Gta7GameEngine {
   private pRollTimer = 0;
   private pSlideTimer = 0;
   private pVaultTimer = 0;
-  private pMeleeTimer = 0;
-  private pMeleeCombo = 0;
+  private pSwing: (Swing & { target: PedEntity | null }) | null = null;
+  private pCombo = 0; private pBlock = false; private fightUntil = 0; private pStagger = 0; private comboUntil = 0;
+  /** seconds left of a quick step aside */
+  private pDodge = 0; private dodgeX = 0; private dodgeZ = 0; private rollDir = 0; private rollTake = false;
+  /** seconds until he may get up again, and of getting up; `pDying`: until the screen goes dark */
+  private pFloored = 0; private pRising = 0; private pDying = 0;
+  private lastViolence = -99; private cuffed = false;
   private pRecoil = 0;
   private pFireCooldown = 0;
   private pHealth = 100;
@@ -366,6 +385,7 @@ export class Gta7GameEngine {
   private poolTimer = 0;
   private aimedPedTimer = 0;
   private policeHeli: VehicleEntity | null = null;
+  private pickupLooks: Record<'cash' | 'armor' | 'health', { geo: THREE.BufferGeometry; mats: THREE.Material[] }> | null = null; private pickupGlow: THREE.MeshBasicMaterial | null = null;
   private pickups: PickupEntity[] = [];
 
   private wanted: WantedState = { stars: 0, heat: 0, cooldownTimer: 0, spotted: false };
@@ -396,10 +416,9 @@ export class Gta7GameEngine {
   private particleCursor = 0;
   private particleMesh: THREE.InstancedMesh;
 
-  private skidMax = 220;
+  private skidMax = 520;
   private skidCursor = 0;
   private skidMesh: THREE.InstancedMesh;
-  private skidEmitAccum = 0;
 
   private tracerLine: THREE.Line;
   private tracerTimer = 0;
@@ -549,12 +568,12 @@ export class Gta7GameEngine {
       this.particleMesh.setMatrixAt(i, _mat4);
     }
 
-    const skidGeo = new THREE.PlaneGeometry(0.32, 1.45);
+    const skidGeo = new THREE.PlaneGeometry(0.21, 1);
     skidGeo.rotateX(-Math.PI * 0.5);
     const skidMat = new THREE.MeshBasicMaterial({
       color: 0x090b10,
       transparent: true,
-      opacity: 0.54,
+      opacity: 0.42,
       depthWrite: false,
     });
     this.skidMesh = new THREE.InstancedMesh(skidGeo, skidMat, this.skidMax);
@@ -574,6 +593,7 @@ export class Gta7GameEngine {
     );
     this.tracerLine.visible = false; this.tracerLine.frustumCulled = false;
     this.scene.add(this.tracerLine);
+    this.scene.add(this.shots.root); this.shots.onClink = (x, z) => { if (Math.hypot(x - this.px, z - this.pz) < 6) this.sound.playShell(); };
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -748,43 +768,32 @@ export class Gta7GameEngine {
     }
   }
 
+  /** What people drop: a bundle of 200 DH notes, a first-aid case, a folded vest. Lying on the ground, with a soft shine around them. */
   private initPickupPool() {
-    const geo = new THREE.BoxGeometry(0.46, 0.24, 0.34);
+    const draw = (w: number, h: number, f: (c: CanvasRenderingContext2D) => void) => { const e = document.createElement('canvas'); e.width = w; e.height = h; f(e.getContext('2d')!); const t = new THREE.CanvasTexture(e); t.colorSpace = THREE.SRGBColorSpace; return t; };
+    const note = draw(128, 64, (c) => { c.fillStyle = '#b9c7dc'; c.fillRect(0, 0, 128, 64); c.fillStyle = '#7f97bd'; c.fillRect(5, 5, 118, 54); c.fillStyle = '#d9dfe6'; c.beginPath(); c.ellipse(92, 32, 15, 20, 0, 0, 7); c.fill(); c.fillStyle = '#40557e'; c.font = 'bold 24px sans-serif'; c.fillText('200', 14, 40); c.fillStyle = '#efe6cf'; c.fillRect(58, 0, 13, 64); });
+    const edge = draw(64, 32, (c) => { for (let y = 0; y < 32; y += 2) { c.fillStyle = y % 4 ? '#c9d2df' : '#8f9fb8'; c.fillRect(0, y, 64, 2); } });
+    const cross = draw(64, 64, (c) => { c.fillStyle = '#e8ebea'; c.fillRect(0, 0, 64, 64); c.fillStyle = '#c3202b'; c.fillRect(26, 14, 12, 36); c.fillRect(14, 26, 36, 12); });
+    const shine = draw(64, 64, (c) => { const g = c.createRadialGradient(32, 32, 2, 32, 32, 32); g.addColorStop(0, 'rgba(255,236,190,.9)'); g.addColorStop(1, 'rgba(255,236,190,0)'); c.fillStyle = g; c.fillRect(0, 0, 64, 64); });
+    const mat = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ roughness: 0.8, ...o }), side = mat({ map: edge }), face = mat({ map: note }), shell = mat({ color: 0xe8ebea, roughness: 0.45 }), red = mat({ map: cross, roughness: 0.45 }), cloth = mat({ color: 0x23282c, roughness: 0.95 }), strap = mat({ color: 0x3b4348, roughness: 0.9 });
+    const looks = {
+      cash: { geo: new THREE.BoxGeometry(0.16, 0.035, 0.08), mats: [side, side, face, face, side, side] },
+      health: { geo: new THREE.BoxGeometry(0.3, 0.11, 0.21), mats: [shell, shell, red, shell, shell, shell] },
+      armor: { geo: new THREE.BoxGeometry(0.4, 0.09, 0.34), mats: [strap, strap, cloth, cloth, strap, strap] },
+    };
+    this.pickupLooks = looks; const disc = new THREE.PlaneGeometry(0.85, 0.85).rotateX(-Math.PI / 2), glow = new THREE.MeshBasicMaterial({ map: shine, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.4 }); this.pickupGlow = glow;
     for (let i = 0; i < 12; i++) {
-      const kind: 'cash' | 'armor' | 'health' = i % 3 === 0 ? 'armor' : i % 3 === 1 ? 'health' : 'cash';
-      const col = kind === 'cash' ? 0x10b981 : kind === 'armor' ? 0x38bdf8 : 0xef4444;
-      const mat = new THREE.MeshStandardMaterial({
-        color: col,
-        emissive: col,
-        emissiveIntensity: 1.4,
-        roughness: 0.25,
-      });
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.visible = false;
-      this.scene.add(mesh);
-      this.pickups.push({
-        mesh,
-        kind,
-        x: 0,
-        y: -50,
-        z: 0,
-        amount: kind === 'cash' ? 450 : 35,
-        active: false,
-        life: 0,
-      });
+      const mesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material[]>(looks.cash.geo, looks.cash.mats), halo = new THREE.Mesh(disc, glow); halo.position.y = -0.005; mesh.add(halo); mesh.visible = false; mesh.castShadow = true; this.scene.add(mesh);
+      this.pickups.push({ mesh, kind: 'cash', x: 0, y: -50, z: 0, amount: 450, active: false, life: 0 });
     }
   }
 
   private spawnLootDrop(x: number, y: number, z: number, isPolice: boolean) {
     const slot = this.pickups.find((p) => !p.active) ?? this.pickups[0];
     slot.kind = isPolice ? (Math.random() < 0.55 ? 'armor' : 'cash') : Math.random() < 0.3 ? 'health' : 'cash';
-    const col = slot.kind === 'cash' ? 0x10b981 : slot.kind === 'armor' ? 0x38bdf8 : 0xef4444;
-    const mat = slot.mesh.material as THREE.MeshStandardMaterial;
-    mat.color.setHex(col);
-    mat.emissive.setHex(col);
-    slot.x = x;
-    slot.y = y + 0.32;
-    slot.z = z;
+    const look = this.pickupLooks![slot.kind], a = Math.random() * 6.28; slot.mesh.geometry = look.geo; slot.mesh.material = look.mats;
+    slot.x = x + Math.sin(a) * 0.7; slot.z = z + Math.cos(a) * 0.7;
+    slot.y = Math.max(y - 0.3, groundHeightAt(slot.x, slot.z)) + (slot.kind === 'cash' ? 0.03 : 0.065); slot.mesh.rotation.y = Math.random() * 6.28;
     slot.amount = slot.kind === 'cash' ? (isPolice ? 650 : 320) : 35;
     slot.active = true;
     slot.life = 22;
@@ -813,6 +822,54 @@ export class Gta7GameEngine {
     v.destroyed = false;
   }
 
+  private carNoise() {
+    const v = this.activeVehicle; if (!v || v.kind === 'helicopter') return {};
+    const c = v.car, w = this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.virtualMoveY < -0.1;
+    return { slip: v.grounded && this.roughness < 0.9 ? Math.max(c.slipR, c.slipF * 0.8, c.spin, c.locked && Math.abs(v.speed) > 3 ? 0.9 : 0) : 0, speed: Math.hypot(v.vx, v.vz), load: w && c.shift <= 0 ? 1 : 0, rough: this.roughness, inside: this.cameraMode === 'eyes' && v.kind !== 'moto', heavy: v.mass > 3500 };
+  }
+  private shiftTime = 0; private roughness = 0; private rearSpin = 0;
+  /** One step of the tyres and the engine for any car, whoever holds the wheel. */
+  private driveCar(v: VehicleEntity, i: { throttle: number; steerInput: number; handbrake: boolean; nitro: boolean; grip?: number; sharp?: boolean }, dt: number) {
+    const k = drive({ vx: v.vx, vz: v.vz, heading: v.heading, angularVel: v.angularVel, steerAngle: v.steerAngle, kind: v.kind, halfL: v.halfL, maxSpeed: v.maxSpeed, accel: v.accel, health: v.health, dt, ...i }, v.car);
+    v.vx = k.vx; v.vz = k.vz; v.speed = k.speed; v.heading = k.heading; v.angularVel = k.angularVel; v.steerAngle = k.steerAngle; v.gear = k.gear; v.rpmRatio = k.rpmRatio;
+    return k;
+  }
+
+  /** Rubber on the road, smoke and dust, wherever a tyre slides or spins. */
+  private tyreTrouble(v: VehicleEntity, soft: boolean, dt: number, mine: boolean) {
+    const c = v.car, speed = Math.hypot(v.vx, v.vz), rear = Math.max(c.slipR, c.spin, c.locked && speed > 3 ? 0.9 : 0), front = c.slipF * 0.8; v.skid = (v.skid ?? 0) + dt;
+    if ((!mine && Math.hypot(v.x - this.px, v.z - this.pz) > 70) || v.skid < 0.03 || (Math.max(rear, front) < 0.45 && !(soft && speed > 5))) return;
+    if (mine && this.cameraMode === 'eyes' && speed < 6 && !soft) return;
+    if (v.skid > 0.12) v.skid = 0.04;
+    if (!soft && rear > 0.45) this.addTireSkidmarks(v, -1); if (!soft && front > 0.6) this.addTireSkidmarks(v, 1);
+    v.skid = 0;
+    const end = rear >= front ? -v.halfL * 0.6 : v.halfL * 0.6, sh = Math.sin(v.heading), ch = Math.cos(v.heading), much = soft ? Math.min(1, speed / 16) : Math.max(rear, front);
+    for (const side of [-1, 1]) {
+      if (Math.random() > 0.35 + much * 0.5) continue; const lx = side * v.halfW * 0.85, g = 0.24 + Math.random() * 0.1;
+      if (soft) this.spawnParticle(v.x + sh * end + ch * lx, v.y + 0.15, v.z + ch * end - sh * lx, v.vx * 0.2 + (Math.random() - 0.5) * 2, 0.9 + Math.random() * 1.6, v.vz * 0.2 + (Math.random() - 0.5) * 2, 0.5 + much * 0.5, 0.8, 0x9a7f5c);
+      else this.spawnParticle(v.x + sh * end + ch * lx, v.y + g, v.z + ch * end - sh * lx, v.vx * 0.22 + (Math.random() - 0.5) * 1.1, 0.7 + Math.random() * 0.9, v.vz * 0.22 + (Math.random() - 0.5) * 1.1, 0.55 + much * 0.55, 0.7 + Math.random() * 0.5, 0xd5d8dc);
+    }
+  }
+
+  /** Puts a car on its four wheels: each follows the ground under it, the body hangs on the springs above. */
+  private settle(v: VehicleEntity, dt: number) {
+    const mine = v === this.activeVehicle, d = Math.hypot(v.x - this.px, v.z - this.pz), r = v.rig, c = v.car, sag = v.health < 45 ? (45 - v.health) * 0.0012 : 0; r.root.rotation.order = 'YXZ';
+    if (!mine && (d > 75 || !v.seen || v.pooled && d > 45)) {
+      r.root.position.set(v.x, v.y, v.z); r.root.rotation.set(c.planeP, v.heading, c.planeR); r.bodyGroup.rotation.x = -c.ax * 0.004 + sag; r.bodyGroup.rotation.z = c.ay * 0.006 + sag * 0.65; r.bodyGroup.position.y = 0; c.fresh = true; c.planeP *= 0.95; c.planeR *= 0.95;
+      r.contactShadow.position.y = 0.03; return;
+    }
+    if (v.parkedCar && !v.hasDriver && !mine && !c.fresh && Math.abs(v.speed) < 0.02 && Math.abs(c.vp) + Math.abs(c.vr) + Math.abs(c.vy) < 0.002) { r.root.position.set(v.x, c.planeY, v.z); return; }
+    suspend(c, v.kind, v.x, v.z, v.heading, v.halfW, v.halfL, v.speed, v.grounded, groundHeightAt, dt, mine ? this.roughness : 0);
+    const bike = v.kind === 'moto' && v.halfW < 0.5, up = v.grounded ? c.planeY : v.y, lift = v.grounded ? c.y - c.planeY : 0;
+    r.root.position.set(v.x, up, v.z); r.root.rotation.set(v.grounded ? c.planeP : c.planeP * 0.5, v.heading, bike ? c.roll : c.planeR);
+    r.bodyGroup.position.y = lift; r.bodyGroup.rotation.x = c.pitch - c.planeP + sag; r.bodyGroup.rotation.z = bike ? 0 : c.roll - c.planeR + sag * 0.65;
+    if (d < 30) for (const wheel of r.wheels) {                   // over a kerb one wheel goes up by itself
+      const q = wheel.parent!, home = (q.userData.home ??= q.position.y) as number, i = (q.position.z > 0 ? 0 : 2) + (q.position.x > 0 ? 0 : 1);
+      if (bike) continue; const flat = -Math.tan(c.planeP) * q.position.z + Math.tan(c.planeR) * q.position.x; q.position.y = home + (v.grounded ? Math.max(-0.1, Math.min(0.13, c.w[i] - c.planeY - flat)) : -0.07);
+    }
+    r.contactShadow.position.y = v.grounded ? 0.03 : groundHeightAt(v.x, v.z) - v.y + 0.03;
+  }
+
   /** Every vehicle in the game is created here; size, mass and wheel radius come from its model. */
   private addVehicle(o: { id: string; brand: VehicleBrand; x: number; z: number; heading: number; color?: number; name?: string; maxSpeed?: number; accel?: number; handling?: number; traffic?: boolean; pooled?: boolean; shadow?: boolean }): VehicleEntity {
     const spec = VEHICLE_SPECS[o.brand], y = groundHeightAt(o.x, o.z), isSwat = spec.kind === 'swat', isPolice = isSwat || spec.kind === 'police';
@@ -826,7 +883,7 @@ export class Gta7GameEngine {
       seen: true, halfW: spec.halfW, halfL: spec.halfL, mass: spec.mass, maxSpeed: o.maxSpeed ?? spec.maxSpeed, accel: o.accel ?? spec.accel, handling: o.handling ?? spec.handling,
       health: 100, destroyed: false, isTraffic: !!o.traffic, isPolice, isSwat, hasDriver: false, occupantsInCar: 0, driverRig: null, passengerRig: null, policeRole: 'pursuer',
       aiTurnDir: 0, wheelR: spec.wheel || 0.38, track: null, pooled: !!o.pooled, blockedTime: 0, detour: 0, route: null, routeTimer: 0, parkedCar: null,
-      crashCooldown: 0, stunTimer: 0, smokeTimer: 0, grounded: true,
+      crashCooldown: 0, stunTimer: 0, smokeTimer: 0, grounded: true, car: newCarState(),
     };
   }
 
@@ -878,7 +935,7 @@ export class Gta7GameEngine {
     }
     const ped: PedEntity = {
       id, rig, x, y, z, heading, speed: rig.pace, stridePhase: Math.random() * 6, isPolice: !!o.police, isSwat: !!o.swat, fleeing: !!o.fleeing, hp, maxHp: hp,
-      koTimer: 0, knockdownProgress: 0, telegraphTimer: 0, fireCooldown: o.swat ? 0.85 : 1.2, strafeSign: this.peds.length % 2 ? -1 : 1, laserLine,
+      koTimer: 0, rising: 0, dead: false, vx: 0, vz: 0, swing: null, foe: null, cop: null, stagger: 0, sees: false, lookIn: 0, route: null, routeIn: 0, goal: null, strafeSign: this.peds.length % 2 ? -1 : 1, laserLine,
       track: null, side: 0, stayTimer: 0, stuckTime: 0, handsUpTimer: 0, cowerTimer: 0, baseActivity: 'none', seen: true,
     };
     this.peds.push(ped);
@@ -978,7 +1035,7 @@ export class Gta7GameEngine {
       this.activeVehicle = null;
     }
     this.playerSirenActive = false;
-    this.pCrouching = false;
+    this.pCrouching = false; this.pFloored = this.pRising = this.pDying = this.pRollTimer = this.pSlideTimer = this.pStagger = 0; this.pSwing = null; this.playerRig.reset(); this.playerRig.activity = 'none'; this.cuffed = false;
     const back = oujda?.places.find((p) => p.name.startsWith(busted ? 'Place du 16' : 'Hôpital')) ?? OUJDA_SPAWN;
     this.placePlayer(back.x, back.z);
     this.pHealth = 100;
@@ -1124,7 +1181,7 @@ export class Gta7GameEngine {
   };
   /** Presses against the nearest wall or car, or lets go of it. */
   public toggleCover() {
-    if (this.gameState !== 'playing' || this.activeVehicle || this.vehicleEntry) return;
+    if (this.gameState !== 'playing' || this.activeVehicle || this.vehicleEntry || this.floored) return;
     if (this.cover) { this.leaveCover(); return; }
     const m = Math.hypot(this.pvx, this.pvz), dx = m > 1 ? this.pvx / m : Math.sin(this.camYaw), dz = m > 1 ? this.pvz / m : Math.cos(this.camYaw), c = findCover(this.coverWorld, this.px, this.pz, dx, dz, m > 4 ? 3.4 : 2.5);
     if (!c) return;
@@ -1521,21 +1578,21 @@ export class Gta7GameEngine {
     this.emitHud();
   }
 
-  private addTireSkidmarks(v: VehicleEntity) {
+  private addTireSkidmarks(v: VehicleEntity, end: 1 | -1) {
     const sinH = Math.sin(v.heading);
     const cosH = Math.cos(v.heading);
-    const rearZ = -v.halfL * 0.58;
-    const trackX = v.halfW * 0.84;
+    const rearZ = end * v.halfL * 0.6, long = Math.max(0.3, Math.hypot(v.vx, v.vz) * (v.skid ?? 0.04) * 1.08);
+    const trackX = v.halfW < 0.5 ? 0 : v.halfW * 0.84;
 
-    for (const side of [-1, 1]) {
+    for (const side of trackX ? [-1, 1] : [1]) {
       const wx = v.x + sinH * rearZ + cosH * side * trackX;
       const wz = v.z + cosH * rearZ - sinH * side * trackX;
       const wy = groundHeightAt(wx, wz) + 0.088;
 
       _v1.set(wx, wy, wz);
-      _euler.set(0, v.heading, 0);
+      _euler.set(0, Math.hypot(v.vx, v.vz) > 1 ? Math.atan2(v.vx, v.vz) : v.heading, 0);
       _quat.setFromEuler(_euler);
-      _scale.set(1, 1, 1);
+      _scale.set(v.halfW < 0.5 ? 0.6 : 1, 1, long);
       _mat4.compose(_v1, _quat, _scale);
 
       this.skidMesh.setMatrixAt(this.skidCursor, _mat4);
@@ -1571,7 +1628,7 @@ export class Gta7GameEngine {
   }
 
   private updateParticles(dt: number) {
-    let anyActive = false;
+    let anyActive = false; const cabin = this.cameraMode === 'eyes' && !!this.activeVehicle && this.activeVehicle.kind !== 'moto';
     for (let i = 0; i < this.particleCount; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
@@ -1591,7 +1648,7 @@ export class Gta7GameEngine {
       const t = p.life / p.maxLife;
       const s = smoke ? p.size * (0.9 + (1 - t) * 2.4) * Math.min(1, t * 2.5) : p.size * (0.4 + t * 0.9);
       _v1.set(p.x, p.y, p.z);
-      _scale.set(s, s, s);
+      const seen = cabin && smoke && _v1.distanceToSquared(this.camera.position) < 7 ? 0 : s; _scale.set(seen, seen, seen);      // smoke stays outside the windows
       _mat4.compose(_v1, _quat.identity(), _scale);
       this.particleMesh.setMatrixAt(i, _mat4);
       this.particleMesh.setColorAt(i, p.color);
@@ -1606,6 +1663,7 @@ export class Gta7GameEngine {
     const fx = this.activeVehicle ? this.activeVehicle.x : this.px;
     const fz = this.activeVehicle ? this.activeVehicle.z : this.pz;
 
+    if (this.pickupGlow) this.pickupGlow.opacity = 0.34 + Math.sin(this.elapsed * 3.2) * 0.14;
     for (const p of this.pickups) {
       if (!p.active) continue;
       p.life -= dt;
@@ -1614,8 +1672,6 @@ export class Gta7GameEngine {
         p.mesh.visible = false;
         continue;
       }
-      p.mesh.rotation.y += dt * 2.4;
-      p.mesh.position.y = p.y + Math.sin(this.elapsed * 4) * 0.08;
 
       if (Math.hypot(p.x - fx, p.z - fz) < 2.2) {
         p.active = false;
@@ -1716,6 +1772,7 @@ export class Gta7GameEngine {
 
     this.hideUnseen();
     updateVisibleMatrices(this.scene);
+    if (this.mirrorOn && this.drawn % this.quality.mirror === 0) { const own = this.activeVehicle!.rig.root; own.visible = false; this.cockpit.reflect(this.renderer, this.scene); own.visible = true; }
     // moving the shadow map with the player needs no redraw every frame: its matrix is stored together with it
     this.renderer.shadowMap.needsUpdate = this.quality.shadow > 0 && (this.drawn++ % this.quality.shadowEvery === 0);
     if (this.composer) {
@@ -1755,14 +1812,15 @@ export class Gta7GameEngine {
 
   private drawn = 0;
   private work = 0;
-  private view = new View();
+  private view = new View(); private mirrorView = new View(); private mirrorOn = false;
 
   /** People and cars behind the camera are neither posed, placed nor drawn; those close enough to throw a shadow into the picture stay. */
   private hideUnseen() {
     const c = this.camera.position, q = this.quality, near = q.shadow > 0 ? q.shadowArea : 0, title = this.gameState === 'title'; this.view.aim(this.camera);
+    const me = this.activeVehicle, M = this.mirrorView; this.mirrorOn = !!me && this.quality.mirror > 0 && this.cameraMode === 'eyes' && this.cockpit.aimMirror(me.x, me.y, me.z, me.heading, me.halfL); if (this.mirrorOn) M.aim(this.cockpit.mirrorCam);
     for (const v of this.vehicles) {
       const d = Math.hypot(v.x - c.x, v.y - c.y, v.z - c.z), mine = v === this.activeVehicle || v === this.vehicleEntry?.vehicle || v === this.closingDoorVehicle?.vehicle;
-      v.seen = mine || this.view.sees(v.x, v.y + 1, v.z, v.halfL + 1 + (d < near ? 5 : 0));
+      v.seen = mine || this.view.sees(v.x, v.y + 1, v.z, v.halfL + 1 + (d < near ? 5 : 0)) || (this.mirrorOn && d < 75 && M.sees(v.x, v.y + 1, v.z, v.halfL));
       v.rig.root.visible = v.seen && (d < 330 || title);
       if (!v.seen) continue;
       v.rig.setDetail(v === this.activeVehicle || d < q.cars, d < Math.min(70, q.shadowArea));
@@ -1770,7 +1828,7 @@ export class Gta7GameEngine {
     }
     for (const p of this.peds) {
       const d = Math.hypot(p.x - c.x, p.z - c.z);
-      p.seen = this.view.sees(p.x, p.y + 1, p.z, 1.3 + (d < q.people.shadow ? 4 : 0));
+      p.seen = this.view.sees(p.x, p.y + 1, p.z, 1.3 + (d < q.people.shadow ? 4 : 0)) || (this.mirrorOn && d < 26 && M.sees(p.x, p.y + 1, p.z, 1));
       p.rig.root.visible = p.seen && d < q.people.far;
     }
   }
@@ -1874,7 +1932,7 @@ export class Gta7GameEngine {
   private stepActors(dt: number) {
     if (!this.actors.length) return;
     this.actors = this.actors.filter((a) => {
-      const { v, rig } = a; a.t += dt; const cab = this.cabOf(v), p = a.t / (a.kind === 'drag' ? DURATION.drag : DURATION.out), b = a.kind === 'drag' ? draggedOut(cab, p) : getOut(cab, p, a.kind === 'yield');
+      const { v, rig } = a; a.t += dt; if (v.isPolice && a.kind === 'out' && a.side > 0) v.rig.setDoorOpen(Math.min(1, Math.max(0, a.t) / 0.3)); const cab = this.cabOf(v), p = a.t / (a.kind === 'drag' ? DURATION.drag : DURATION.out), b = a.kind === 'drag' ? draggedOut(cab, p) : getOut(cab, p, a.kind === 'yield');
       this.actAt(rig, v, a.side < 0 ? mirrored(b) : b, dt, 1);
       if (p < (a.kind === 'drag' ? 2 : 1)) return true;
       this.ejectSeatRigToStreet(rig, rig.root.position.x, rig.root.position.z, rig.root.rotation.y, v.isPolice, v.isSwat, !v.isPolice);
@@ -2067,7 +2125,7 @@ export class Gta7GameEngine {
     this.updateMissions(dt);
     this.updateGps(dt);
     this.updateWantedAndBusted(dt);
-    this.updateParticles(dt);
+    this.updateParticles(dt); this.shots.update(dt, groundHeightAt);
 
     const speedRatio = this.activeVehicle
       ? Math.min(1, Math.abs(this.activeVehicle.speed) / this.activeVehicle.maxSpeed)
@@ -2077,12 +2135,8 @@ export class Gta7GameEngine {
       isHeli: this.activeVehicle?.kind === 'helicopter',
       speedRatio,
       rpmRatio: this.activeVehicle?.rpmRatio,
-      drifting: Boolean(
-        this.activeVehicle &&
-          this.activeVehicle.kind !== 'helicopter' &&
-          this.keys.has('Space') &&
-          Math.abs(this.activeVehicle.speed) > 8.5
-      ),
+      drifting: false,
+      ...this.carNoise(),
       wantedStars: this.wanted.stars,
       playerSirenActive: Boolean(this.activeVehicle?.isPolice && this.playerSirenActive),
       paused: false,
@@ -2144,37 +2198,9 @@ export class Gta7GameEngine {
 
   private deployPoliceOfficersFromCruiser(v: VehicleEntity) {
     if (v.occupantsInCar <= 0) return;
-    const leftX = Math.cos(v.heading);
-    const leftZ = -Math.sin(v.heading);
-    if (v.driverRig) {
-      this.ejectSeatRigToStreet(
-        v.driverRig,
-        v.x + leftX * 2.35,
-        v.z + leftZ * 2.35,
-        v.heading + Math.PI * 0.5,
-        true,
-        v.isSwat,
-        false
-      );
-      v.driverRig = null;
-    }
-    if (v.passengerRig) {
-      this.ejectSeatRigToStreet(
-        v.passengerRig,
-        v.x - leftX * 2.35,
-        v.z - leftZ * 2.35,
-        v.heading - Math.PI * 0.5,
-        true,
-        v.isSwat,
-        false
-      );
-      v.passengerRig = null;
-    }
-    v.hasDriver = false;
-    v.occupantsInCar = 0;
-    v.speed *= 0.12;
-    v.vx *= 0.12;
-    v.vz *= 0.12;
+    const go = (rig: HumanoidRig | null, side: 1 | -1, t: number) => { if (rig) { this.joinScene(rig); this.actors.push({ rig, v, kind: 'out', t, side }); } };
+    go(v.driverRig, 1, 0); go(v.passengerRig, -1, -0.12); v.driverRig = v.passengerRig = null;
+    v.hasDriver = false; v.occupantsInCar = 0; v.speed = v.vx = v.vz = 0; this.sound.playDoor('open');
     this.showBanner(
       v.isSwat ? 'SWAT SQUAD DEPLOYED' : 'POLICE OFFICERS ON FOOT',
       v.isSwat ? 'Armored Carbine Operators Advancing!' : 'Officers Exited Patrol Cruiser — Engaging!',
@@ -2184,6 +2210,7 @@ export class Gta7GameEngine {
   }
 
   private handleVehicleToggle() {
+    if (this.floored) return;
     if (this.vehicleEntry) {
       if (this.vehicleEntry.phase === 'approach') {
         this.vehicleEntry = null;
@@ -2253,6 +2280,8 @@ export class Gta7GameEngine {
     this.pRecoil = Math.max(0, this.pRecoil - dt * 6.5);
     this.pFireCooldown = Math.max(0, this.pFireCooldown - dt);
     this.pLandCompression = Math.max(0, this.pLandCompression - dt * 4.5);
+    this.pStagger = Math.max(0, this.pStagger - dt); this.pDodge = Math.max(0, this.pDodge - dt);
+    if (this.lieOrRise(dt)) return;
 
     const keyFwd =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
@@ -2275,7 +2304,8 @@ export class Gta7GameEngine {
       moveZ /= len;
     }
 
-    const wantSprint = !(this.rightMouseDown && this.pWeapon !== 'unarmed') && !this.cover && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && this.pStamina > 5 && moveMag > 0.1;
+    this.pBlock = this.pWeapon === 'unarmed' && this.rightMouseDown && !this.pSwing && this.pGrounded && this.pRollTimer <= 0;
+    const wantSprint = !this.rightMouseDown && !this.pSwing && this.pStagger <= 0 && !this.cover && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && this.pStamina > 5 && moveMag > 0.1;
     if (wantSprint && this.pCrouching) {
       this.pCrouching = false;
     }
@@ -2308,13 +2338,10 @@ export class Gta7GameEngine {
       this.pSlideTimer <= 0 &&
       this.pVaultTimer <= 0
     ) {
-      if (wantSprint && curHorizSpeed > 6.8) {
+      if (wantSprint && curHorizSpeed > 5.6) {
         this.pSlideTimer = 0.54;
         this.pStamina = Math.max(0, this.pStamina - 14);
-      } else {
-        this.pRollTimer = 0.52;
-        this.pStamina = Math.max(0, this.pStamina - 16);
-      }
+      } else this.startRoll(moveX, moveZ, moveMag);
       this.pCrouching = false;
       this.sound.playFootstep('asphalt');
       for (let i = 0; i < 7; i++) {
@@ -2332,7 +2359,7 @@ export class Gta7GameEngine {
       }
     }
 
-    if (this.pRollTimer > 0) this.pRollTimer = Math.max(0, this.pRollTimer - dt);
+    if (this.pRollTimer > 0 && (this.pRollTimer -= dt) <= 0) { this.pRollTimer = 0; if (this.rollTake) { this.pvx = Math.sin(this.rollDir) * 3.2; this.pvz = Math.cos(this.rollDir) * 3.2; } this.rollTake = false; }
     if (this.pSlideTimer > 0) {
       this.pSlideTimer = Math.max(0, this.pSlideTimer - dt);
       if (Math.random() < 0.45) {
@@ -2362,23 +2389,25 @@ export class Gta7GameEngine {
     ) {
       this.performPlayerAttack();
     }
+    this.stepBlow(dt);
 
+    const rolling = this.rollTake, heavyLegs = this.pSwing ? 0.12 : this.pBlock ? 0.55 : this.pStagger > 0 ? 0.35 : 1;
     const loco = stepPlayerLocomotion({
       vx: this.pvx,
       vz: this.pvz,
       heading: this.pHeading,
       moveX,
       moveZ,
-      moveMag,
-      camYaw: armed && aiming && this.cameraMode !== 'eyes' ? this.aimYaw : this.camYaw,
+      moveMag: rolling || this.pDodge > 0 ? 0 : moveMag, pace: heavyLegs,
+      camYaw: rolling ? this.rollDir : armed && aiming && this.cameraMode !== 'eyes' ? this.aimYaw : this.camYaw,
       sprinting: wantSprint,
       walking,
       crouching: this.pCrouching,
-      aiming,
+      aiming: aiming || this.fighting,
       strafe: this.cameraMode === 'eyes',
       inWater: false,
       grounded: this.pGrounded,
-      rollTimer: this.pRollTimer,
+      rollTimer: rolling ? 0 : this.pRollTimer,
       slideTimer: this.pSlideTimer,
       vaultTimer: this.pVaultTimer,
       dt,
@@ -2387,6 +2416,8 @@ export class Gta7GameEngine {
     this.pvx = loco.vx;
     this.pvz = loco.vz;
     this.pHeading = loco.heading;
+    if (this.pDodge > 0) { const k = Math.min(1, this.pDodge / 0.16); this.pvx = this.dodgeX * 5.4 * k; this.pvz = this.dodgeZ * 5.4 * k; }
+    const sw = this.pSwing; if (sw?.target) { const q = sw.target, dx = q.x - this.px, dz = q.z - this.pz, d = Math.hypot(dx, dz) || 1; this.pHeading = lerpAngle(this.pHeading, Math.atan2(dx, dz), 1 - Math.exp(-18 * dt)); if (!sw.landed && d < 3.4) { const v = lunge(sw, this.cameraMode === 'eyes' ? d - 0.16 : d); this.pvx = (dx / d) * v; this.pvz = (dz / d) * v; } }
 
     if (loco.pivoting && Math.random() < 0.4) {
       this.spawnParticle(this.px, this.py + 0.1, this.pz, 0, 0.9, 0, 0.25, 0.25, 0xcbd5e1);
@@ -2395,7 +2426,8 @@ export class Gta7GameEngine {
     if (this.pGrounded) this.pCoyoteTimer = 0.11;
     else this.pCoyoteTimer = Math.max(0, this.pCoyoteTimer - dt);
 
-    if (this.justPressed.has('Space')) this.pJumpBuffer = 0.12;
+    if (this.justPressed.has('Space') && (this.pBlock || this.nearFoe) && !armed && this.pGrounded) this.startDodge(moveX, moveZ, moveMag);
+    else if (this.justPressed.has('Space')) this.pJumpBuffer = 0.12;
     else this.pJumpBuffer = Math.max(0, this.pJumpBuffer - dt);
 
     if (
@@ -2409,10 +2441,10 @@ export class Gta7GameEngine {
       const vaultCar = moveMag > 0.2 ? this.findVaultableCarAhead() : null;
       if (vaultCar && vaultCar.kind !== 'suv' && vaultCar.kind !== 'swat') {
         this.pVaultTimer = 0.44;
-        this.pvy = 5.4;
+        this.pvy = 4.3;
         this.pGrounded = false;
       } else {
-        this.pvy = 8.4;
+        this.pvy = 5.5;
         this.pGrounded = false;
       }
       this.pJumpBuffer = 0;
@@ -2420,7 +2452,7 @@ export class Gta7GameEngine {
       this.sound.playFootstep('asphalt');
     }
 
-    this.pvy -= 22.5 * dt;
+    this.pvy -= 15.5 * dt;
 
     const prevX = this.px;
     const prevZ = this.pz;
@@ -2434,8 +2466,12 @@ export class Gta7GameEngine {
 
     const groundY = groundHeightAt(this.px, this.pz);
     if (this.py <= groundY) {
-      if (!this.pGrounded && this.pvy < -5) {
-        this.pLandCompression = Math.min(1, Math.abs(this.pvy) / 14);
+      if (!this.pGrounded && this.pvy < -3.5) {
+        const hit = -this.pvy; this.pLandCompression = Math.min(1, hit / 9);
+        if (hit > 8) {                                             // a long way down: roll it off while running, otherwise it hurts
+          if (wantSprint && hit < 13) this.startRoll(moveX, moveZ, 1);
+          else { this.sound.playThud(Math.min(1, hit / 13)); this.damagePlayer(Math.round((hit - 7) * 7)); if (hit > 10.5 && this.pDying <= 0) { const vx = this.pvx, vz = this.pvz; this.py = groundY; this.floorPlayer(vx * 0.3, 0, vz * 0.3, Point.KnL, 1.3, { x: vx, y: -2, z: vz }); return; } }
+        }
         this.sound.playFootstep(oujda?.surfaceAt(this.px, this.pz) === 'grass' ? 'sand' : 'asphalt');
       }
       this.py = groundY;
@@ -2462,14 +2498,11 @@ export class Gta7GameEngine {
       }
     }
 
-    if (this.pMeleeTimer > 0) this.pMeleeTimer = Math.max(0, this.pMeleeTimer - dt);
-
     let locomotion: LocomotionState = 'idle';
     if (this.pVaultTimer > 0) locomotion = 'vault';
     else if (this.pSlideTimer > 0) locomotion = 'slide';
-    else if (this.pRollTimer > 0) locomotion = 'roll';
+    else if (this.pRollTimer > 0) locomotion = rolling ? 'idle' : 'roll';
     else if (!this.pGrounded) locomotion = this.pvy > 0 ? 'jump' : 'fall';
-    else if (this.pMeleeTimer > 0) locomotion = 'melee';
     else if (this.pCrouching) locomotion = horizSpeed > 0.28 ? 'crouch_walk' : 'crouch';
     else if (horizSpeed > 7.4) locomotion = 'sprint';
     else if (horizSpeed > 3.3) locomotion = 'jog';
@@ -2500,8 +2533,7 @@ export class Gta7GameEngine {
       aiming,
       twoHandedWeapon: this.pWeapon === 'carbine' || this.pWeapon === 'shotgun',
       recoil: this.pRecoil,
-      meleeProgress: 1 - this.pMeleeTimer / 0.36,
-      meleeComboStep: this.pMeleeCombo,
+      meleeProgress: 0,
       rollProgress,
       slideProgress,
       vaultProgress,
@@ -2524,10 +2556,12 @@ export class Gta7GameEngine {
       rollProgress,
       slideProgress,
       vaultProgress,
-      knockdownProgress: 0,
+      knockdownProgress: 0, fight: this.fighting, block: this.pBlock, hurt: this.pHealth < 26,
     });
+    this.playerRig.activity = this.bustedProgress > 0.06 && moveMag < 0.1 && !this.fighting && !aiming ? 'handsup' : 'none';
 
     this.playerRig.applyPose(pose, dt);
+    this.playerRig.travel(_step); if (this.playerRig.playing && !(sw && !sw.landed)) { const c = this.hitWorld(this.px + _step.x, this.pz + _step.z, 0.42, 0, 0, this.py); this.px = c.x; this.pz = c.z; }
     this.playerRig.root.position.set(this.px, this.py, this.pz);
     this.playerRig.root.rotation.y = this.pHeading;
     this.playerRig.contactShadow.visible = true;
@@ -2581,6 +2615,7 @@ export class Gta7GameEngine {
     v.rig.paintMat.clearcoat = 0;
     v.vy = 5.5;
     v.grounded = false;
+    this.blast(v.x, v.y, v.z, v);
 
     this.sound.playCrash(1.0);
     this.camTrauma = Math.min(1, this.camTrauma + 0.85);
@@ -2602,51 +2637,14 @@ export class Gta7GameEngine {
   }
 
   private performPlayerAttack() {
-    if (this.pWeapon === 'unarmed') {
-      this.pMeleeCombo = (this.pMeleeCombo + 1) % 3;
-      this.pMeleeTimer = 0.36;
-      this.pFireCooldown = 0.38;
-      this.sound.playChime('melee');
-      const isFinisher = this.pMeleeCombo === 2;
-      const dmg = isFinisher ? 40 : 25;
-
-      const fx = Math.sin(this.pHeading);
-      const fz = Math.cos(this.pHeading);
-      for (const ped of this.peds) {
-        if (ped.koTimer > 0) continue;
-        const dx = ped.x - this.px;
-        const dz = ped.z - this.pz;
-        const d = Math.hypot(dx, dz);
-        if (d < 2.6 && (dx * fx + dz * fz) / Math.max(d, 0.01) > 0.22) {
-          ped.hp = Math.max(0, ped.hp - dmg);
-          ped.fleeing = true;
-          ped.rig.triggerHitFlinch(-0.42);
-          if (isFinisher) {
-            ped.x += fx * 0.85;
-            ped.z += fz * 0.85;
-          }
-          this.hitstopTimer = isFinisher ? 0.055 : 0.035;
-          this.camTrauma = Math.min(1, this.camTrauma + (isFinisher ? 0.32 : 0.2));
-          this.hitFeedback = { zone: 'body', damage: dmg, seq: ++this.hitSeq };
-          this.hitFeedbackTimer = 0.45;
-          this.wanted = addWantedHeat(this.wanted, ped.isPolice ? 80 : 35);
-          if (ped.hp <= 0) {
-            ped.koTimer = 14;
-            ped.knockdownProgress = 0.05;
-            this.spawnLootDrop(ped.x, ped.y, ped.z, ped.isPolice);
-          }
-          this.emitHud();
-          break;
-        }
-      }
-      return;
-    }
+    this.lastViolence = this.elapsed;
+    if (this.pWeapon === 'unarmed') { this.throwBlow(); return; }
 
     const weapon = this.pWeapon, g = GUNS[weapon];
     if (this.reloading > 0) return;
     if (this.pClip[weapon] <= 0) { this.reload(); return; }
     this.pClip[weapon]--; this.pFireCooldown = g.cooldown; this.pRecoil = weapon === 'shotgun' ? 1.35 : 1;
-    this.playerRig.triggerMuzzleFlash(); this.sound.playGunshot(g.long);
+    this.playerRig.triggerMuzzleFlash(); this.sound.playGunshot(g.long); this.ejectShell(this.playerRig);
     this.camTrauma = Math.min(1, this.camTrauma + (weapon === 'shotgun' ? 0.2 : 0.05));
     this.wanted = addWantedHeat(this.wanted, weapon === 'shotgun' ? 20 : weapon === 'carbine' ? 6 : 12);
 
@@ -2664,7 +2662,7 @@ export class Gta7GameEngine {
       if (h.kind === 'person') {
         const dmg = g[h.zone] * (1 - 0.45 * Math.min(1, h.t / g.range)), q = hurt.get(h.index); if (q) { q.dmg += dmg; if (h.zone === 'head') q.zone = 'head'; } else hurt.set(h.index, { dmg, zone: h.zone, x, y, z });
       } else if (h.kind === 'car') { cars.set(h.index, (cars.get(h.index) ?? 0) + g.body * 0.55); this.impact(x, y, z, -dx, -dz, 0xfbbf24, g.pellets > 1 ? 2 : 6); }
-      else if (h.kind !== 'none') this.impact(x, y, z, -dx, -dz, h.kind === 'wall' ? 0xd6c7a8 : 0xa8a29e, g.pellets > 1 ? 2 : 6);
+      else if (h.kind !== 'none') { this.impact(x, y, z, -dx, -dz, h.kind === 'wall' ? 0xd6c7a8 : 0xa8a29e, g.pellets > 1 ? 2 : 6); this.bulletHole(x, y, z, dx, dy, dz, h.kind !== 'wall'); }
     }
     tr.needsUpdate = true; this.tracerLine.geometry.setDrawRange(0, g.pellets * 2); this.tracerLine.visible = true; this.tracerTimer = 0.05;
 
@@ -2686,14 +2684,15 @@ export class Gta7GameEngine {
   }
   private woundPed(ped: PedEntity, dmg: number, head: boolean, x: number, y: number, z: number, dx: number, dz: number, push: boolean) {
     if (!ped || ped.koTimer > 0) return;
-    ped.hp = Math.max(0, ped.hp - dmg); ped.fleeing = true; ped.rig.triggerHitFlinch(head ? -0.55 : -0.35);
-    if (push) { ped.x += dx * 0.5; ped.z += dz * 0.5; }
+    ped.hp = Math.max(0, ped.hp - dmg); ped.fleeing = !ped.isPolice; ped.foe = null; ped.swing = null; ped.stagger = 0.35; ped.cop?.hurt();
+    const k = push ? 2 : 1; ped.rig.shove(dx * 2.6 * k, dz * 2.6 * k, head ? 1.3 : 1); ped.vx += dx * 1.4 * k; ped.vz += dz * 1.4 * k;
+    const high = (y - ped.y) / 1.75, left = (x - ped.x) * Math.cos(ped.heading) - (z - ped.z) * Math.sin(ped.heading) > 0;
     this.hitstopTimer = head ? 0.04 : 0.016; this.wanted = addWantedHeat(this.wanted, ped.isPolice ? 65 : 30);
     this.hitFeedback = { zone: head ? 'head' : 'body', damage: dmg, seq: ++this.hitSeq, down: ped.hp <= 0 }; this.hitFeedbackTimer = head || ped.hp <= 0 ? 0.7 : 0.32; this.aimTargetHp = Math.round((ped.hp / ped.maxHp) * 100);
     if (head) this.sound.playChime('checkpoint');
     for (let i = 0; i < (head ? 9 : 5); i++) this.spawnParticle(x, y, z, dx * 2 + (Math.random() - 0.5) * 3, 1 + Math.random() * 2, dz * 2 + (Math.random() - 0.5) * 3, 0.09, 0.35, 0x991b1b);
     if (ped.hp <= 0) {
-      ped.koTimer = 14; ped.knockdownProgress = 0.05; this.pCash += head ? (ped.isPolice ? 750 : 300) : ped.isPolice ? 500 : 150; this.spawnLootDrop(ped.x, ped.y, ped.z, ped.isPolice);
+      this.floorPed(ped, dx * 3.2 * k, head ? 0.4 : 0.2, dz * 3.2 * k, head ? Point.Head : high < 0.35 ? (left ? Point.KnL : Point.KnR) : high < 0.6 ? (left ? Point.HipL : Point.HipR) : left ? Point.ShL : Point.ShR, 0, true); this.pCash += head ? (ped.isPolice ? 750 : 300) : ped.isPolice ? 500 : 150; this.spawnLootDrop(ped.x, ped.y, ped.z, ped.isPolice);
       if (head) this.showBanner(`HEADSHOT · -${dmg}`, 'One-Tap Elimination', 'red', 1.6);
     }
     this.emitHud();
@@ -2761,31 +2760,10 @@ export class Gta7GameEngine {
         this.nitroRatio = Math.min(1, this.nitroRatio + 0.14 * dt);
       }
 
-      const kin = stepVehicleRigidDrive({
-        vx: v.vx,
-        vz: v.vz,
-        heading: v.heading,
-        angularVel: v.angularVel,
-        steerAngle: v.steerAngle,
-        throttle,
-        steerInput,
-        handbrake,
-        nitro: useNitro,
-        maxSpeed: v.maxSpeed,
-        accel: v.accel,
-        handling: v.handling,
-        health: v.health,
-        dt,
-      });
-
-      v.vx = kin.vx;
-      v.vz = kin.vz;
-      v.speed = kin.speed;
-      v.heading = kin.heading;
-      v.angularVel = kin.angularVel;
-      v.steerAngle = kin.steerAngle;
-      v.gear = kin.gear;
-      v.rpmRatio = kin.rpmRatio;
+      const ground = oujda?.surfaceAt(v.x, v.z), onGrass = ground === 'grass';
+      const kin = this.driveCar(v, { throttle: v.grounded ? throttle : 0, steerInput, handbrake, nitro: useNitro, grip: v.grounded ? gripOf(ground) : 0.03 }, dt);
+      if (kin.shifted) { this.shiftTime = 0.42; this.sound.playShift(v.kind === 'bus' || v.kind === 'truck'); }
+      this.shiftTime = Math.max(0, this.shiftTime - dt); this.roughness = v.grounded ? (onGrass ? 1 : ground === 'pavement' ? 0.16 : 0.1) : 0;
 
       if (v.gear > prevGear && prevGear >= 1 && throttle > 0.65 && (v.kind === 'hypercar' || v.kind === 'muscle')) {
         this.sound.playBackfirePop();
@@ -2845,6 +2823,7 @@ export class Gta7GameEngine {
           }
           this.stuntAirTimer = 0;
           this.camTrauma = Math.min(1, this.camTrauma + Math.min(0.45, Math.abs(v.vy) * 0.025));
+          v.car.vy += Math.max(-4, v.vy * 0.35); v.car.y = v.y; if (v.vy < -3) this.sound.playThud(Math.min(1, -v.vy / 14));
           v.vy = 0;
         }
       }
@@ -2867,7 +2846,7 @@ export class Gta7GameEngine {
         if (col.impactSpeed > 5.5) {
           const dmg = Math.min(22, (col.impactSpeed - 4) * 0.52);
           v.health = Math.max(10, v.health - dmg);
-          v.bodyPitch = Math.max(-0.18, Math.min(0.18, v.bodyPitch + Math.min(0.12, col.impactSpeed * 0.005)));
+          v.car.vp += Math.min(1.5, col.impactSpeed * 0.06);
           this.camTrauma = Math.min(1, this.camTrauma + Math.min(0.7, col.impactSpeed * 0.022));
           this.hitstopTimer = col.impactSpeed > 18 ? 0.036 : 0;
           this.sound.playCrash(col.impactSpeed / 30);
@@ -2887,17 +2866,11 @@ export class Gta7GameEngine {
         }
       }
 
-      const suspAlpha = 1 - Math.exp(-8.5 * dt);
-      v.bodyPitch += (kin.bodyPitch - v.bodyPitch) * suspAlpha;
-      v.bodyRoll += (kin.bodyRoll - v.bodyRoll) * suspAlpha;
       v.wheelSpin += (v.speed / v.wheelR) * dt;
 
-      for (const pivot of v.rig.frontSteerPivots) {
-        pivot.rotation.y = -v.steerAngle;
-      }
-      for (const wheel of v.rig.wheels) {
-        wheel.rotation.x = v.wheelSpin;
-      }
+      const lockedRear = v.car.locked, spinRear = v.car.spin * 26 * dt; this.rearSpin += lockedRear ? -(v.speed / v.wheelR) * dt : spinRear;
+      for (const pivot of v.rig.frontSteerPivots) pivot.rotation.y = -v.steerAngle;
+      for (const wheel of v.rig.wheels) wheel.rotation.x = v.wheelSpin + (wheel.parent!.position.z < 0 ? this.rearSpin : 0);
 
       v.rig.brakeLightMat.emissiveIntensity =
         (throttle < -0.1 && v.speed > 0.5) || handbrake ? 2.6 : 0.45;
@@ -2911,27 +2884,7 @@ export class Gta7GameEngine {
         v.rig.blinkerRightMat.emissiveIntensity = steerInput > 0.35 && blinkOn ? 2.6 : 0.06;
       }
 
-      const burnoutLaunch = throttle > 0.8 && Math.abs(v.speed) > 1 && Math.abs(v.speed) < 9 && handbrake;
-      if ((kin.isDrifting || burnoutLaunch) && v.grounded) {
-        this.skidEmitAccum += dt;
-        if (this.skidEmitAccum >= 0.032) {
-          this.skidEmitAccum = 0;
-          this.addTireSkidmarks(v);
-        }
-        const backX = v.x - Math.sin(v.heading) * 2.1;
-        const backZ = v.z - Math.cos(v.heading) * 2.1;
-        this.spawnParticle(
-          backX + (Math.random() - 0.5) * 1.2,
-          v.y + 0.25,
-          backZ + (Math.random() - 0.5) * 1.2,
-          (Math.random() - 0.5) * 1.5,
-          1.4 + Math.random() * 1.2,
-          (Math.random() - 0.5) * 1.5,
-          0.65,
-          0.65,
-          0xdbeafe
-        );
-      }
+      if (v.grounded) this.tyreTrouble(v, onGrass, dt, true);
       if (useNitro) {
         const backX = v.x - Math.sin(v.heading) * 2.4;
         const backZ = v.z - Math.cos(v.heading) * 2.4;
@@ -2971,10 +2924,7 @@ export class Gta7GameEngine {
 
     v.rig.root.position.set(v.x, v.y, v.z);
     v.rig.root.rotation.y = v.heading;
-    v.rig.bodyGroup.rotation.x = v.bodyPitch;
-    v.rig.bodyGroup.rotation.z = v.bodyRoll;
-    const groundAtV = groundHeightAt(v.x, v.z);
-    v.rig.contactShadow.position.y = Math.max(0.03, groundAtV - v.y + 0.03);
+    if (v.kind === 'helicopter') { v.rig.bodyGroup.rotation.x = v.bodyPitch; v.rig.bodyGroup.rotation.z = v.bodyRoll; }
 
     this.px = v.x;
     this.py = v.y;
@@ -3045,12 +2995,14 @@ export class Gta7GameEngine {
       }
     }
 
+    const walking = this.peds.reduce((k, p) => k + (p.isPolice && p.koTimer <= 0 && Math.hypot(p.x - focusX, p.z - focusZ) < 60 ? 1 : 0), 0); if (walking >= 3 + stars) return;      // enough of them here already
     for (const v of this.vehicles) {
       if (v === this.activeVehicle || !v.isPolice) continue;
       const needThis = v.isSwat ? activeSwat < desiredSwat : activeCruisers < desiredCruisers;
       if (!needThis) continue;
 
       const dist = Math.hypot(v.x - focusX, v.z - focusZ);
+      if ((!v.hasDriver || v.destroyed) && dist < 170 && (dist < 45 || this.inView(v.x, v.z, v.y))) continue;      // nothing vanishes before your eyes
       if (!v.hasDriver || v.destroyed || dist > 195) {
         const spot = this.findRoadSpot(focusX, focusZ, 80, 155, { ahead: focusH, minWidth: v.isSwat ? 7 : 0 });
         if (!spot) continue;
@@ -3079,7 +3031,7 @@ export class Gta7GameEngine {
           v.heading = spot.heading;
         }
 
-        this.populatePoliceOccupants(v);
+        v.rig.setDoorOpen(0); v.disembark = false; v.health = 100; v.destroyed = false; this.populatePoliceOccupants(v);
         if (v.isSwat) activeSwat++;
         else activeCruisers++;
       }
@@ -3208,8 +3160,7 @@ export class Gta7GameEngine {
     v.aiTurnDir = nextTurn > 0.5 || v.detour > 0.01 && nextTurn > 0 ? -1 : nextTurn < -0.5 || v.detour > 0 ? 1 : 0;
     if (v.rig.blinkerLeftMat) v.rig.blinkerLeftMat.emissiveIntensity = v.aiTurnDir > 0 && blinkFlash ? 2.4 : 0.06;
     if (v.rig.blinkerRightMat) v.rig.blinkerRightMat.emissiveIntensity = v.aiTurnDir < 0 && blinkFlash ? 2.4 : 0.06;
-    const pitch = Math.max(-0.06, Math.min(0.06, (-(v.speed - prev) / Math.max(dt, 0.001)) * 0.004)), k = 1 - Math.exp(-7 * dt);
-    v.bodyPitch += (pitch - v.bodyPitch) * k; v.bodyRoll += (Math.max(-0.05, Math.min(0.05, turn * v.speed * 0.006)) - v.bodyRoll) * k;
+    const k = 1 - Math.exp(-7 * dt), push = Math.max(-7, Math.min(4, (v.speed - prev) / Math.max(dt, 0.001))); v.car.ax += (push - v.car.ax) * k; v.car.ay += (Math.max(-6, Math.min(6, turn * v.speed)) - v.car.ay) * k;
     v.y = groundHeightAt(v.x, v.z); v.wheelSpin += (v.speed / v.wheelR) * dt;
     for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
     for (const q of v.rig.frontSteerPivots) q.rotation.y = -v.steerAngle;
@@ -3352,7 +3303,7 @@ export class Gta7GameEngine {
       const suits = (c: string) => (c === 'aicha' ? (shop === 2 ? 400 : -400) : c === 'rachid' || c === 'anas' ? (shop === 11 ? 400 : -400) : 0);
       for (const p of this.peds) { if (p.post || p.isPolice || p.koTimer > 0 || p.id.includes('_exit_')) continue; const d = Math.hypot(p.x - fx, p.z - fz); const k = d + suits(p.rig.cast); if (d > 12 && k > far && !(d < 90 && this.inView(p.x, p.z, p.y))) { far = k; best = p; } }
       if (!best) break;
-      Object.assign(best, { x: w.x, z: w.z, heading: w.heading, post: { id: w.id, x: w.x, z: w.z, heading: w.heading, sit: w.sit }, fleeing: false, stayTimer: 0, cowerTimer: 0, handsUpTimer: 0, stuckTime: 0, koTimer: 0, knockdownProgress: 0, hp: best.maxHp, baseActivity: 'none', track: null }); best.y = groundHeightAt(w.x, w.z);
+      Object.assign(best, { x: w.x, z: w.z, heading: w.heading, post: { id: w.id, x: w.x, z: w.z, heading: w.heading, sit: w.sit }, fleeing: false, stayTimer: 0, cowerTimer: 0, handsUpTimer: 0, stuckTime: 0, hp: best.maxHp, baseActivity: 'none', track: null }); this.revive(best); best.y = groundHeightAt(w.x, w.z);
     }
   }
 
@@ -3363,7 +3314,7 @@ export class Gta7GameEngine {
   /** Puts somebody on a pavement near the player with something to do: walking, on the phone, chatting, sitting on a bench, leaning on a wall. */
   private placePed(p: PedEntity, fx: number, fz: number, minD: number, maxD: number, anyView: boolean) {
     const g = this.roads, ids = g.edgesNear(fx, fz, maxD);
-    Object.assign(p, { fleeing: false, stayTimer: 0, cowerTimer: 0, handsUpTimer: 0, stuckTime: 0, koTimer: 0, knockdownProgress: 0, hp: p.maxHp, baseActivity: 'none', track: null });
+    Object.assign(p, { fleeing: false, stayTimer: 0, cowerTimer: 0, handsUpTimer: 0, stuckTime: 0, hp: p.maxHp, baseActivity: 'none', track: null }); this.revive(p);
     const put = (x: number, z: number, heading: number) => { p.x = x; p.z = z; p.y = groundHeightAt(x, z); p.heading = heading; };
     if (this.talkSpot && !p.isPolice) {
       const t = this.talkSpot; this.talkSpot = null;
@@ -3400,7 +3351,7 @@ export class Gta7GameEngine {
 
   /** Bystander reaction to gunfire, explosions or a car coming at them. */
   private scare(p: PedEntity) {
-    if (p.isPolice || p.fleeing || p.cowerTimer > 0 || p.koTimer > 0) return;
+    if (p.isPolice || p.fleeing || p.cowerTimer > 0 || p.koTimer > 0 || p.foe) return;
     p.stayTimer = 0; p.baseActivity = 'none'; p.handsUpTimer = 0; p.track = null;
     if (p.post || Math.random() < 0.3) p.cowerTimer = 5 + Math.random() * 5; else p.fleeing = true;
   }
@@ -3433,7 +3384,8 @@ export class Gta7GameEngine {
       const sg = Math.sign(car.speed), fx = Math.sin(car.heading) * sg, fz = Math.cos(car.heading) * sg, dx = p.x - car.x, dz = p.z - car.z, side = dx * fz - dz * fx;
       if (dx * fx + dz * fz > 0 && Math.abs(side) < 2.3) { p.fleeing = true; p.stayTimer = 0; p.heading = Math.atan2(fz * (side >= 0 ? 1 : -1), -fx * (side >= 0 ? 1 : -1)); p.track = null; }
     }
-    if (p.cowerTimer > 0) { p.cowerTimer -= dt; activity = 'cower'; if (p.cowerTimer <= 0 && distPlayer < 25 && !p.post) p.fleeing = true; }
+    if (p.stagger > 0) { speed = 0; }
+    else if (p.cowerTimer > 0) { p.cowerTimer -= dt; activity = 'cower'; if (p.cowerTimer <= 0 && distPlayer < 25 && !p.post) p.fleeing = true; }
     else if (p.handsUpTimer > 0) { p.handsUpTimer -= dt; activity = 'handsup'; want = Math.atan2(focusX - p.x, focusZ - p.z); if (p.handsUpTimer <= 0) { if (p.post) p.cowerTimer = 6; else p.fleeing = true; } }
     else if (p.fleeing) {
       speed = 5.4 + p.speed * 0.6; p.track = null;
@@ -3463,6 +3415,7 @@ export class Gta7GameEngine {
       }
     }
     if (activity !== 'none' && speed === 0 && activity !== 'handsup') want = p.heading;
+    if (p.watch) { if (p.stayTimer > 0 && !p.fleeing) want = Math.atan2(focusX - p.x, focusZ - p.z); else p.watch = false; }
     const room = speed > 0 && distPlayer < 60 ? this.makeWay(p, want, speed) : null;
     if (room) { want += room.turn; speed *= room.pace; }
     p.heading = speed > 3 ? want : lerpAngle(p.heading, want, 1 - Math.exp(-6 * dt));
@@ -3483,6 +3436,7 @@ export class Gta7GameEngine {
       speed = Math.min(speed, Math.hypot(p.x - bx, p.z - bz) / Math.max(dt, 1e-4) + 0.2);
     }
     p.rig.activity = activity;
+    p.vx = Math.sin(p.heading) * speed; p.vz = Math.cos(p.heading) * speed;
     this.posePed(p, p.fleeing ? 'sprint' : speed > 0.2 ? 'walk' : 'idle', speed, dt, distPlayer);
   }
 
@@ -3503,6 +3457,224 @@ export class Gta7GameEngine {
     p.rig.applyPose(_look, Math.min(0.12, p.stridePhase)); p.stridePhase = 0;
   }
   private pedFrame = 0;
+
+  // ------------------------------------------------------------------ falling down and getting up
+  private get floored() { return this.pFloored > 0 || this.pRising > 0 || this.pDying > 0; }
+  /** What a falling body meets: the ground, walls, and cars it cannot pass through. */
+  private around(x: number, y: number, z: number): Surroundings {
+    const cars = this.vehicles.filter((v) => v.kind !== 'helicopter' && Math.abs(v.x - x) < 6 && Math.abs(v.z - z) < 6 && Math.abs(v.y - y) < 1.5), walls = this.hitWorld(x, z, 0.49, 0, 0, y).hit || this.hitWorld(x + 1, z + 1, 0.49, 0, 0, y).hit || this.hitWorld(x - 1, z - 1, 0.49, 0, 0, y).hit || this.hitWorld(x + 1, z - 1, 0.49, 0, 0, y).hit || this.hitWorld(x - 1, z + 1, 0.49, 0, 0, y).hit;
+    if (!cars.length && !walls) return { floor: groundHeightAt };
+    return {
+      floor: groundHeightAt,
+      push: (px, py, pz, r, out) => {
+        let hit = false; out.x = px; out.z = pz;
+        if (walls) { const c = this.hitWorld(px, pz, r, 0, 0, py); if (c.hit) { hit = true; out.x = c.x; out.z = c.z; } }
+        for (const v of cars) {
+          if (py > v.y + 0.95) continue; const s = Math.sin(v.heading), c = Math.cos(v.heading), dx = out.x - v.x, dz = out.z - v.z, f = dx * s + dz * c, l = dx * c - dz * s, a = v.halfL + r - Math.abs(f), b = v.halfW + r - Math.abs(l); if (a <= 0 || b <= 0) continue;
+          hit = true; if (b < a) { const k = Math.sign(l) * b; out.x += c * k; out.z -= s * k; } else { const k = Math.sign(f) * a; out.x += s * k; out.z += c * k; }
+        }
+        return hit;
+      },
+    };
+  }
+  private revive(p: PedEntity) { p.koTimer = p.rising = p.stagger = 0; p.dead = false; p.swing = null; p.foe = null; p.vx = p.vz = 0; p.goal = p.route = null; p.rig.reset(); }
+  /** Knocks somebody over with a push (m/s) at one point of the body. */
+  private floorPed(p: PedEntity, x: number, y: number, z: number, at: Point, secs: number, dead = false, speed?: { x: number; y: number; z: number }) {
+    p.rig.activity = 'none'; p.koTimer = dead ? 1e9 : secs; p.rising = 0; p.dead = dead; p.swing = null; p.foe = null; p.stayTimer = p.cowerTimer = p.handsUpTimer = 0; p.baseActivity = 'none'; if (p.laserLine) p.laserLine.visible = false;
+    p.rig.fall(x, y, z, at, speed ?? { x: p.vx, y: 0, z: p.vz }, dead ? 0.55 : 1);
+  }
+  private stepFloored(p: PedEntity, dt: number, dist: number) {
+    p.koTimer -= dt; const r = p.rig;
+    if (p.rising > 0) {
+      p.rising -= dt; this.poseActive(p, dt, {}); r.travel(_step); p.x += _step.x; p.z += _step.z;
+      if (p.rising <= 0) { p.koTimer = 0; p.rising = 0; p.hp = Math.max(p.hp, p.maxHp * 0.35); p.fleeing = !p.isPolice; p.track = null; p.vx = p.vz = 0; }
+      return;
+    }
+    const b = r.body; if (b && dist < 90) { r.tumble(dt, this.around(p.x, p.y, p.z)); if (b.thud > 0) { if (dist < 30) this.sound.playThud(Math.min(1, b.thud / 6) * (1 - dist / 32)); if (b.thud > 2.5 && dist < 40) this.dust(p.x, p.y, p.z, 4); b.thud = 0; } p.x = r.root.position.x; p.z = r.root.position.z; p.y = r.root.position.y; }
+    if (p.koTimer <= 0 || (!p.dead && b && p.koTimer < 2 && b.asleep && p.hp > 40)) { const secs = r.rise(); p.heading = r.root.rotation.y; if (secs > 0) { p.rising = secs; p.koTimer = secs + 1; } else { r.reset(); p.koTimer = 0; p.hp = Math.max(p.hp, p.maxHp * 0.35); p.fleeing = !p.isPolice; } }
+  }
+  private floorPlayer(x: number, y: number, z: number, at: Point, secs: number, speed?: { x: number; y: number; z: number }) {
+    if (this.activeVehicle || this.vehicleEntry) return; this.leaveCover(); this.pSwing = null; this.pRollTimer = this.pSlideTimer = this.pDodge = this.pRising = 0; this.rollTake = false; this.reloading = 0; this.pFloored = Math.max(this.pFloored, secs);
+    this.playerRig.activity = 'none'; this.playerRig.fall(x, y, z, at, speed ?? { x: this.pvx, y: 0, z: this.pvz });
+  }
+  /** While the player is down: the body falls by itself, lies there, gets up. */
+  private lieOrRise(dt: number): boolean {
+    if (!this.floored) return false; const r = this.playerRig; r.contactShadow.visible = true;
+    if (this.pRising > 0) {
+      this.pRising -= dt; this.pvx = this.pvz = 0;
+      r.setMotionContext({ locomotion: 'idle', horizSpeed: 0, forwardNorm: 0, strafeNorm: 0, turnRate: 0, accelLean: 0, aiming: false, crouching: false, recoil: 0, verticalVelocity: 0, rollProgress: 0, slideProgress: 0, vaultProgress: 0, knockdownProgress: 0, hurt: this.pHealth < 26 }); _look.headYaw = _look.headPitch = 0;
+      r.applyPose(_look, dt); r.travel(_step); const c = this.hitWorld(this.px + _step.x, this.pz + _step.z, 0.42, 0, 0, this.py); this.px = c.x; this.pz = c.z; this.py = groundHeightAt(this.px, this.pz); r.root.position.set(this.px, this.py, this.pz); this.pHeading = r.root.rotation.y;
+      if (this.cameraMode === 'eyes' && this.sinceLook > 0.4) this.camYaw = lerpAngle(this.camYaw, this.pHeading, 1 - Math.exp(-3 * dt));
+      if (this.pRising <= 0) this.pRising = 0; return true;
+    }
+    this.pFloored -= dt; const b = r.body;
+    if (b) { r.tumble(dt, this.around(this.px, this.py, this.pz)); if (b.thud > 0) { this.sound.playThud(Math.min(1, b.thud / 5)); this.camTrauma = Math.min(1, this.camTrauma + b.thud * 0.06); if (b.thud > 2.5) this.dust(this.px, this.py, this.pz, 5); b.thud = 0; } this.px = r.root.position.x; this.py = r.root.position.y; this.pz = r.root.position.z; }
+    this.pvx = this.pvz = this.pvy = 0; this.pGrounded = true; this.pCrouching = false; this.pLocomotion = 'idle';
+    if (this.pDying > 0) { this.pFloored = 1; if ((this.pDying -= dt) <= 0) this.gameOver(); return true; }
+    if (this.pFloored <= 0) { if (b && b.still < 0.2 && b.age < 4) { this.pFloored = 0.05; return true; } this.pFloored = 0; this.pRising = r.rise(); if (this.pRising <= 0) r.reset(); this.pHeading = r.root.rotation.y; }
+    return true;
+  }
+  private dust(x: number, y: number, z: number, n: number) { for (let i = 0; i < n; i++) this.spawnParticle(x + (Math.random() - 0.5) * 0.8, y + 0.08, z + (Math.random() - 0.5) * 0.8, (Math.random() - 0.5) * 1.6, 0.4 + Math.random() * 0.6, (Math.random() - 0.5) * 1.6, 0.3, 0.55, 0xb9ad98); }
+  /** Throws everybody near an explosion off their feet. */
+  private blast(x: number, y: number, z: number, from: VehicleEntity) {
+    for (const p of this.peds) { const dx = p.x - x, dz = p.z - z, d = Math.hypot(dx, dz); if (d > 9 || p.koTimer > 0) { if (d < 30) this.scare(p); continue; } const k = 1 - d / 10, s = 8 * k / (d || 1); p.hp = Math.max(0, p.hp - 160 * k); this.floorPed(p, dx * s, 3.5 * k, dz * s, Point.HipL, 5 + Math.random() * 4, p.hp <= 0, { x: dx * s * 0.8, y: 4 * k, z: dz * s * 0.8 }); }
+    const dx = this.px - x, dz = this.pz - z, d = Math.hypot(dx, dz); if (this.activeVehicle || this.vehicleEntry || d > 9 || from === this.activeVehicle || Math.abs(this.py - y) > 5) return;
+    const k = 1 - d / 10, s = 8 * k / (d || 1); this.floorPlayer(dx * s, 3 * k, dz * s, Point.HipR, 1.6, { x: dx * s * 0.7, y: 3.6 * k, z: dz * s * 0.7 }); this.damagePlayer(Math.round(70 * k), dx / (d || 1), dz / (d || 1));
+  }
+
+  // ------------------------------------------------------------------ fists
+  private nearFoe = false; private comboRow = 0;
+  private get fighting() { return this.pWeapon === 'unarmed' && (this.pBlock || this.nearFoe || this.fightUntil > this.elapsed); }
+  private startRoll(x: number, z: number, mag: number) {
+    this.rollDir = mag > 0.1 ? Math.atan2(x, z) : this.cameraMode === 'eyes' ? this.camYaw : this.pHeading; this.pStamina = Math.max(0, this.pStamina - 16); this.pSwing = null;
+    const secs = this.playerRig.play('act_roll', { rate: 1.85, from: 0.05, to: 0.88, fade: 0.09 }); this.rollTake = secs > 0; this.pRollTimer = secs || 0.52;
+  }
+  private startDodge(x: number, z: number, mag: number) {
+    if (this.pDodge > 0 || this.pStamina < 12) return; this.pStamina -= 12; this.pDodge = 0.3; this.pSwing = null; this.playerRig.stop();
+    if (mag > 0.1) { this.dodgeX = x; this.dodgeZ = z; } else { this.dodgeX = -Math.sin(this.pHeading); this.dodgeZ = -Math.cos(this.pHeading); } this.sound.playFootstep('asphalt');
+  }
+  /** The person the next blow is meant for: close, and more or less where the player looks. */
+  private victim(reach: number): PedEntity | null {
+    const a = this.cameraMode === 'eyes' ? this.camYaw : this.keys.size || Math.hypot(this.pvx, this.pvz) > 1 ? this.pHeading : this.camYaw, fx = Math.sin(a), fz = Math.cos(a); let best: PedEntity | null = null, score = Infinity;
+    for (const p of this.peds) { if (p.koTimer > 0 || Math.abs(p.y - this.py) > 1.2) continue; const dx = p.x - this.px, dz = p.z - this.pz, d = Math.hypot(dx, dz); if (d > reach) continue; const c = (dx * fx + dz * fz) / (d || 1); if (c < (d < 1.3 ? 0 : 0.55)) continue; const v = d - c * 1.2 - (p.foe ? 0.6 : 0); if (v < score) { score = v; best = p; } }
+    return best;
+  }
+  private throwBlow() {
+    if (this.pSwing && this.pSwing.t < this.pSwing.at + 0.1 || this.pStagger > 0 || !this.pGrounded || this.pSlideTimer > 0) return;
+    if (this.elapsed > this.comboUntil) this.pCombo = 0; const speed = Math.hypot(this.pvx, this.pvz), target = this.victim(speed > 5 ? 3.6 : 3), d = target ? Math.hypot(target.x - this.px, target.z - this.pz) : 1;
+    if (this.pCombo % 4 === 0) this.comboRow = Math.random(); const blow = nextBlow(this.pCombo++, d, speed, this.comboRow), sw = this.startBlow(this.playerRig, blow); this.pSwing = { ...sw, target }; this.pCrouching = false; this.pStamina = Math.max(0, this.pStamina - (isKick(blow) ? 7 : 3));
+    this.pFireCooldown = sw.at + 0.1; this.comboUntil = this.elapsed + sw.end + 0.5; this.fightUntil = this.elapsed + 3; this.sound.playSwing(isKick(blow));
+  }
+  private startBlow(rig: HumanoidRig, blow: Blow): Swing { const s = STRIKES[blow], secs = rig.play(s.clip, { rate: s.rate, from: s.from, to: s.to, fade: 0.07 }) || 0.5; return swing(blow, secs * ((s.hit - s.from) / (s.to - s.from)), secs); }
+  /** The player's blow on its way, and what it does when it lands. */
+  private stepBlow(dt: number) {
+    this.nearFoe = this.pWeapon === 'unarmed' && this.peds.some((p) => p.foe && p.koTimer <= 0 && Math.hypot(p.x - this.px, p.z - this.pz) < 5); if (this.nearFoe) this.fightUntil = this.elapsed + 1.2;
+    const w = this.pSwing; if (!w) return; w.t += dt;
+    if (!w.landed && w.t >= w.at) {
+      w.landed = true; const s = STRIKES[w.blow], r = reachOf(w.blow) + 0.62, hit = (p: PedEntity | null) => { if (!p || p.koTimer > 0) return false; const dx = p.x - this.px, dz = p.z - this.pz, d = Math.hypot(dx, dz); return d < r && (dx * Math.sin(this.pHeading) + dz * Math.cos(this.pHeading)) / (d || 1) > 0.3; }, p = hit(w.target) ? w.target : this.peds.find(hit) ?? null;
+      if (p) this.strikePed(p, w.blow); else if (this.hitWorld(this.px + Math.sin(this.pHeading) * 0.5, this.pz + Math.cos(this.pHeading) * 0.5, 0.3, 0, 0, this.py).hit) { this.sound.playBlock(); this.camTrauma = Math.min(1, this.camTrauma + 0.1); this.impact(this.px + Math.sin(this.pHeading) * 0.75, this.py + 1.55 * s.high, this.pz + Math.cos(this.pHeading) * 0.75, -Math.sin(this.pHeading), -Math.cos(this.pHeading), 0xd6c7a8, 3); }
+    }
+    if (w.t >= w.end) this.pSwing = null;
+  }
+  private strikePed(p: PedEntity, blow: Blow) {
+    const s = STRIKES[blow], dx = p.x - this.px, dz = p.z - this.pz, d = Math.hypot(dx, dz) || 1, x = dx / d, z = dz / d, guard = !!p.foe?.guarding && Math.cos(p.heading - Math.atan2(-x, -z)) > 0.4, dmg = Math.round(s.damage * (guard ? (s.force >= 4 ? 0.5 : 0.2) : 1) * (0.9 + Math.random() * 0.2));
+    p.hp = Math.max(0, p.hp - dmg); p.stagger = guard ? 0.15 : 0.32 + s.force * 0.04; p.swing = null; p.rig.stop(); if (guard) p.foe!.jarred(s.force >= 4); else p.foe?.hurt(); p.rig.shove(x * s.force * (guard ? 0.4 : 1.1), z * s.force * (guard ? 0.4 : 1.1), s.high); p.vx = x * s.force * 0.75; p.vz = z * s.force * 0.75;
+    if (guard) this.sound.playBlock(); else this.sound.playPunch(0.55 + s.force * 0.08);
+    this.hitstopTimer = guard ? 0.02 : 0.03 + s.force * 0.007; this.camTrauma = Math.min(1, this.camTrauma + 0.08 + s.force * 0.035); this.hitFeedback = { zone: 'body', damage: dmg, seq: ++this.hitSeq, down: p.hp <= 0 }; this.hitFeedbackTimer = 0.4; this.wanted = addWantedHeat(this.wanted, p.isPolice ? 45 : 12);
+    const hy = p.y + 1.62 * s.high; if (!guard) for (let i = 0; i < 4; i++) this.spawnParticle(p.x - x * 0.18, hy, p.z - z * 0.18, x * 1.2 + (Math.random() - 0.5) * 1.6, 0.6 + Math.random(), z * 1.2 + (Math.random() - 0.5) * 1.6, 0.05, 0.3, s.high > 0.9 ? 0x9b2c2c : 0xcbbfa8);
+    if (p.hp <= 0) { this.floorPed(p, x * s.force * 1.05, 0.6, z * s.force * 1.05, s.high > 0.85 ? Point.Head : Math.random() < 0.5 ? Point.ShL : Point.ShR, 9 + Math.random() * 5); this.spawnLootDrop(p.x, p.y, p.z, p.isPolice); this.wanted = addWantedHeat(this.wanted, p.isPolice ? 40 : 15); }
+    else if (!guard && s.force >= 4 && Math.random() < 0.38) this.floorPed(p, x * s.force * 0.8, 0.5, z * s.force * 0.8, s.high > 0.6 ? Point.ShL : Point.HipL, 1.6 + Math.random());
+    else if (!p.foe) { p.post && !p.isPolice ? (p.cowerTimer = 8) : p.isPolice || (!p.rig.female && p.rig.cast !== 'haj' && Math.random() < 0.6) ? this.provoke(p) : ((p.fleeing = true), (p.stayTimer = 0), (p.handsUpTimer = 0)); }
+    this.onlookers(p); this.emitHud();
+  }
+  private provoke(p: PedEntity) { p.foe = new Brawler(p.isPolice ? 0.85 : 0.25 + Math.random() * 0.6); p.fleeing = false; p.stayTimer = p.cowerTimer = p.handsUpTimer = 0; p.baseActivity = 'none'; p.track = null; p.rig.activity = 'none'; }
+  /** A fight draws people: some leave, some watch, some get their phones out. */
+  private onlookers(near: PedEntity) {
+    for (const q of this.peds) { if (q === near || q.isPolice || q.foe || q.post || q.fleeing || q.koTimer > 0 || q.baseActivity === 'film' || q.cowerTimer > 0) continue; const d = Math.hypot(q.x - this.px, q.z - this.pz); if (d > 16) continue; const r = Math.random(); if (d < 2.5 || r < 0.2) { q.fleeing = true; q.stayTimer = 0; } else if (r < 0.75 && d > 3.5) { q.stayTimer = 9 + Math.random() * 8; q.baseActivity = r < 0.5 ? 'film' : 'none'; q.track = null; q.watch = true; } }
+  }
+  /** Somebody who fights back. */
+  private stepFoe(p: PedEntity, dt: number) {
+    const f = p.foe!, dx = this.px - p.x, dz = this.pz - p.z, d = Math.hypot(dx, dz) || 1, away = !!this.activeVehicle || !!this.vehicleEntry, w = this.pSwing;
+    if (this.pWeapon !== 'unarmed') { p.foe = null; if (!p.isPolice) { if (Math.random() < 0.5) p.handsUpTimer = 3; else p.fleeing = true; } return; }
+    if (p.stagger > 0) { this.walk(p, 0, 0, 7, dt); this.poseActive(p, dt, { fight: true }); return; }
+    const others = this.peds.reduce((n, q) => n + (q !== p && q.swing && !q.swing.landed ? 1 : 0), 0), t = f.think(dt, { dist: away ? 99 : d, danger: !!w && !w.landed && (w.target === p || d < 1.8), health: p.hp / p.maxHp, turn: others === 0, over: this.floored });
+    if (t.quit !== 'no') { p.foe = null; p.swing = null; p.fleeing = t.quit === 'flee' && !p.isPolice; return; }
+    const face = Math.atan2(dx, dz); p.heading = lerpAngle(p.heading, face, 1 - Math.exp(-10 * dt)); let ahead = t.ahead, side = t.side;
+    if (t.blow && !p.swing && this.pRising <= 0) { p.swing = this.startBlow(p.rig, t.blow); this.sound.playSwing(isKick(t.blow)); }
+    const s = p.swing; if (s) { s.t += dt; ahead = s.landed ? 0 : lunge(s, d); side = 0; if (!s.landed && s.t >= s.at) { s.landed = true; if (d < reachOf(s.blow) + 0.45) this.strikePlayer(p, s.blow, -dx / d, -dz / d); } if (s.t >= s.end) p.swing = null; }
+    this.walk(p, (dx / d) * ahead + (dz / d) * side, (dz / d) * ahead - (dx / d) * side, s ? 60 : 12, dt); this.poseActive(p, dt, { fight: true, block: t.guard });
+  }
+  private strikePlayer(p: PedEntity, blow: Blow, fx: number, fz: number) {
+    if (this.pRollTimer > 0 || this.pDodge > 0.05 || this.pDying > 0) return; const s = STRIKES[blow], x = -fx, z = -fz, facing = -(x * Math.sin(this.pHeading) + z * Math.cos(this.pHeading)) > 0.3; this.fightUntil = this.elapsed + 3;
+    if (this.pBlock && facing) { this.sound.playBlock(); this.playerRig.shove(x * s.force * 0.35, z * s.force * 0.35, s.high); this.pStamina = Math.max(0, this.pStamina - s.damage * 0.5); this.camTrauma = Math.min(1, this.camTrauma + 0.1); return; }
+    this.sound.playPunch(0.6 + s.force * 0.07); this.pSwing = null; this.playerRig.stop(); this.pStagger = 0.26; this.pvx = x * s.force * 0.6; this.pvz = z * s.force * 0.6; this.damagePlayer(Math.round(s.damage * 0.42), x, z, 'fist');
+    if (s.force >= 4 && this.pHealth > 0 && Math.random() < 0.22) this.floorPlayer(x * s.force * 0.7, 0.5, z * s.force * 0.7, Point.ShR, 1); void p;
+  }
+
+  // ------------------------------------------------------------------ legs of everybody who means business
+  /** Speeds up and slows down like a person, goes round others, walls and cars. */
+  private walk(p: PedEntity, wantX: number, wantZ: number, grip: number, dt: number) {
+    const sp = Math.hypot(wantX, wantZ); if (sp > 1.5) { const r = this.makeWay(p, Math.atan2(wantX, wantZ), sp), c = Math.cos(r.turn), s = Math.sin(r.turn), x = wantX; wantX = (x * c + wantZ * s) * r.pace; wantZ = (wantZ * c - x * s) * r.pace; }
+    const dx = wantX - p.vx, dz = wantZ - p.vz, l = Math.hypot(dx, dz), k = l > grip * dt ? (grip * dt) / l : 1; p.vx += dx * k; p.vz += dz * k; const bx = p.x, bz = p.z; p.x += p.vx * dt; p.z += p.vz * dt;
+    for (const q of this.peds) { if (q === p || q.koTimer > 0) continue; const ax = p.x - q.x, az = p.z - q.z, d = Math.hypot(ax, az); if (d < 0.6 && d > 0.01) { p.x += (ax / d) * (0.6 - d) * 0.5; p.z += (az / d) * (0.6 - d) * 0.5; } }
+    if (!this.activeVehicle && !this.floored) { const ax = p.x - this.px, az = p.z - this.pz, d = Math.hypot(ax, az); if (d < 0.66 && d > 0.01) { p.x += (ax / d) * (0.66 - d); p.z += (az / d) * (0.66 - d); } }
+    for (const v of this.vehicles) {
+      const ax = p.x - v.x, az = p.z - v.z; if (Math.abs(ax) + Math.abs(az) > 9 || v.kind === 'helicopter') continue; const s = Math.sin(v.heading), c = Math.cos(v.heading), f = ax * s + az * c, r = ax * c - az * s, a = v.halfL + 0.36 - Math.abs(f), b = v.halfW + 0.36 - Math.abs(r); if (a <= 0 || b <= 0) continue;
+      if (b < a) { const m = Math.sign(r) * b; p.x += c * m; p.z -= s * m; const way = Math.sign(s * p.vx + c * p.vz) || 1; p.x += s * way * sp * 0.6 * dt; p.z += c * way * sp * 0.6 * dt; } else { const m = Math.sign(f) * a; p.x += s * m; p.z += c * m; const way = Math.sign(c * p.vx - s * p.vz) || p.strafeSign; p.x += c * way * sp * 0.6 * dt; p.z -= s * way * sp * 0.6 * dt; }      // slide round the car
+    }
+    const c = this.hitWorld(p.x, p.z, 0.36, 0, 0, p.y); if (c.hit) { p.x = c.x; p.z = c.z; } p.y = groundHeightAt(p.x, p.z);
+    const k2 = 1 - Math.exp(-12 * dt), rx = (p.x - bx) / Math.max(dt, 1e-3), rz = (p.z - bz) / Math.max(dt, 1e-3); if (c.hit) { p.vx += (rx - p.vx) * k2; p.vz += (rz - p.vz) * k2; }
+  }
+  private poseActive(p: PedEntity, dt: number, o: Partial<HumanoidMotionContext>) {
+    const r = p.rig, turn = turnTo(r.root.rotation.y, p.heading) / Math.max(dt, 0.004); r.root.position.set(p.x, p.y, p.z); r.root.rotation.y = p.heading; r.activity = 'none'; if (!p.seen && Math.hypot(p.x - this.px, p.z - this.pz) > 6 && p.rising <= 0) return;
+    const sp = Math.hypot(p.vx, p.vz), s = Math.sin(p.heading), c = Math.cos(p.heading);
+    r.setMotionContext({ locomotion: sp > 6.5 ? 'sprint' : sp > 3 ? 'jog' : sp > 0.25 ? 'walk' : 'idle', horizSpeed: sp, forwardNorm: (p.vx * s + p.vz * c) / 10.2, strafeNorm: (p.vz * s - p.vx * c) / 5.5, turnRate: Math.max(-4, Math.min(4, turn)), accelLean: 0, aiming: false, crouching: false, recoil: 0, verticalVelocity: 0, rollProgress: 0, slideProgress: 0, vaultProgress: 0, knockdownProgress: 0, ...o });
+    _look.headYaw = _look.headPitch = 0; r.applyPose(_look, Math.min(0.1, dt)); if (p.rising <= 0) { r.travel(_step); if (r.playing) { p.x += _step.x; p.z += _step.z; } }
+  }
+
+  // ------------------------------------------------------------------ officers on foot
+  /** What the police know: where he was seen last, and how long ago. */
+  private readonly suspect = { x: 0, z: 0, vx: 0, vz: 0, lost: 0 };
+  /** Straight when the way is clear, otherwise through the streets. */
+  private wayTo(p: PedEntity, x: number, z: number, dt: number): { x: number; z: number } {
+    p.routeIn -= dt; if (p.routeIn <= 0) { p.routeIn = 0.5 + Math.random() * 0.4; const open = Math.hypot(x - p.x, z - p.z) < 90 && clearFraction(p.x, p.y + 0.8, p.z, x, p.y + 0.8, z) >= 0.97; p.route = open || !oujda ? null : this.roads.route(p.x, p.z, x, z, true); }
+    const r = p.route?.pts; if (!r || r.length < 4) return { x, z }; const a = along(r, p.x, p.z, 5); return a.left < 3 ? { x, z } : a;
+  }
+  private stepOfficer(p: PedEntity, dt: number, dist: number) {
+    const S = this.suspect, v = this.activeVehicle, fx = v ? v.x : this.px, fz = v ? v.z : this.pz, flight = v ? Math.hypot(v.vx, v.vz) : this.floored ? 0 : Math.hypot(this.pvx, this.pvz), o = (p.cop ??= new Officer(p.isSwat)), stars = this.wanted.stars;
+    p.fleeing = false; p.track = null; p.cowerTimer = p.handsUpTimer = p.stayTimer = 0;
+    if ((p.lookIn -= dt) <= 0) { p.lookIn = 0.16 + Math.random() * 0.1; p.sees = dist < 95 && clearFraction(p.x, p.y + 1.55, p.z, fx, (v ? v.y + 1.1 : this.py + (this.pCrouching || this.floored ? 0.7 : 1.4)), fz) >= 1; }
+    if (p.stagger > 0) { this.walk(p, 0, 0, 6, dt); this.poseActive(p, dt, {}); if (p.laserLine) p.laserLine.visible = false; return; }
+    const calm = this.pWeapon === 'unarmed' && (stars === 1 || this.elapsed - this.lastViolence > 4 && stars < 4), arrest = this.pDying <= 0 && (v ? stars < 3 && flight < 2.5 && v.kind !== 'helicopter' : calm);
+    const g = p.goal, covered = !!g && Math.hypot(g.x - p.x, g.z - p.z) < 0.5, t = o.think(dt, { dist, sees: p.sees, lost: S.lost, arrest, covered, low: !!g?.low, flight, stars });
+    let gx = fx, gz = fz, speed = t.speed; const team = this.peds.filter((q) => q.isPolice && q.koTimer <= 0 && q.cop), n = team.indexOf(p);
+    if (t.mode === 'search') {                                     // to where he was last, then look behind every corner nearby
+      if (!g || this.elapsed > g.until || covered) { const near = Math.hypot(p.x - S.x, p.z - S.z) < 22; let x = S.x, z = S.z; for (let i = 0; near && i < 6; i++) { const a = Math.random() * 6.28, r = 5 + Math.random() * 15, c = this.hitWorld(S.x + Math.sin(a) * r, S.z + Math.cos(a) * r, 0.5); if (clearFraction(p.x, p.y + 1, p.z, c.x, p.y + 1, c.z) >= 1) { x = c.x; z = c.z; break; } } p.goal = { x, z, low: false, until: this.elapsed + 9 }; p.routeIn = 0; }
+      gx = p.goal!.x; gz = p.goal!.z; if (Math.hypot(gx - p.x, gz - p.z) > 20) speed = 5.2;
+    } else if (t.mode === 'fight') {
+      if (g && (this.elapsed > g.until || dist < 5 || (covered && !p.sees && !g.low))) p.goal = null;
+      if (!p.goal && t.hide && dist > 7 && this.elapsed > (p.goalIn ?? 0)) {      // something solid between him and the gun
+        p.goalIn = this.elapsed + 2.5 + Math.random() * 2; const ax = (fx - p.x) / dist, az = (fz - p.z) / dist, c = findCover(this.coverWorld, p.x, p.z, ax, az, 7);
+        if (c && c.low && c.nx * ax + c.nz * az < -0.35) { const q = coverPoint(c, _spot); if (!team.some((m) => m !== p && m.goal && Math.hypot(m.goal.x - q.x, m.goal.z - q.z) < 1)) p.goal = { x: q.x, z: q.z, low: true, until: this.elapsed + 9 + Math.random() * 8 }; }
+      }
+      if (p.goal) { gx = p.goal.x; gz = p.goal.z; speed = covered ? 0 : 5; }
+      else if (dist < 6) { gx = p.x * 2 - fx; gz = p.z * 2 - fz; }
+      else { if (Math.random() < dt * 0.4) p.strafeSign *= -1; const a = Math.atan2(fx - p.x, fz - p.z); gx = p.x + Math.cos(a) * p.strafeSign * 4; gz = p.z - Math.sin(a) * p.strafeSign * 4; }
+    } else {
+      p.goal = null; if (t.mode === 'run') { const q = station(n, team.length, Math.atan2(p.x - fx, p.z - fz), Math.min(9, dist * 0.35)); gx += q.x; gz += q.z; }
+      else if (v) { const d = Math.sign((p.x - v.x) * Math.cos(v.heading) - (p.z - v.z) * Math.sin(v.heading)) || 1; gx = v.x + Math.cos(v.heading) * d * (v.halfW + 0.7); gz = v.z - Math.sin(v.heading) * d * (v.halfW + 0.7); if (Math.hypot(gx - p.x, gz - p.z) < 0.5) speed = 0; else speed = Math.max(speed, 2); }
+    }
+    if (t.tackle && !v && this.pRollTimer <= 0 && this.pDodge <= 0) {      // both go down
+      const d = dist || 1, ax = (fx - p.x) / d, az = (fz - p.z) / d; this.floorPlayer(ax * 3, 0.3, az * 3, Point.HipL, 1.5); this.damagePlayer(6, ax, az, 'fist'); this.floorPed(p, ax * 3.5, 0.8, az * 3.5, Point.ShL, 1.1, false, { x: ax * 4, y: 0.6, z: az * 4 }); return;
+    }
+    const to = speed > 0 ? this.wayTo(p, gx, gz, dt) : { x: gx, z: gz }, hx = to.x - p.x, hz = to.z - p.z, h = Math.hypot(hx, hz); if (h < 0.25) speed = 0;
+    this.walk(p, h > 0.01 ? (hx / h) * speed : 0, h > 0.01 ? (hz / h) * speed : 0, 13, dt); const moving = Math.hypot(p.vx, p.vz);
+    const face = t.aim && p.sees && moving < 4 || moving < 0.6 && t.mode !== 'search' ? Math.atan2(fx - p.x, fz - p.z) : moving > 0.4 ? Math.atan2(p.vx, p.vz) : p.heading + Math.sin(this.elapsed * 0.9 + n * 2) * 0.02;
+    p.heading = lerpAngle(p.heading, face, 1 - Math.exp(-9 * dt)); const aiming = t.aim && moving < 4.2, grab = t.mode === 'arrest' && !v && dist < 1.5 && flight < 2;
+    if (p.laserLine) { const on = p.isSwat && aiming && p.sees && t.mode === 'fight' && !t.crouch; p.laserLine.visible = on; if (on) { const a = p.laserLine.geometry.attributes.position as THREE.BufferAttribute; p.rig.muzzle(_v2); a.setXYZ(0, _v2.x, _v2.y, _v2.z); a.setXYZ(1, fx, this.py + 1.15, fz); a.needsUpdate = true; } }
+    p.recoil = Math.max(0, (p.recoil ?? 0) - dt * 7); if (t.fire && Math.abs(turnTo(p.heading, face)) < 0.35) this.officerFires(p, dist, flight);
+    if (grab) { const k = Math.min(1, this.bustedProgress * 5 + 0.2); p.rig.reach[1] = { ...this.at(this.playerRig.joint('LeftForeArm', _v2)), k, grip: 'hold' }; p.rig.reach[0] = { ...this.at(this.playerRig.joint('RightForeArm', _v2)), k: k * 0.8, grip: 'hold' }; } else p.rig.reach[0] = p.rig.reach[1] = null;
+    this.poseActive(p, dt, { aiming: aiming && !grab, crouching: t.crouch, recoil: p.recoil, aimPitch: Math.max(-0.5, Math.min(0.5, Math.atan2(p.y - this.py, Math.max(2, dist)))) });
+  }
+  private readonly shots = new GunEffects();
+  private tracer(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) { this.shots.streak(x0, y0, z0, x1, y1, z1); }
+  private ejectShell(rig: HumanoidRig) { const m = rig.muzzle(_v4), a = rig.root.rotation.y, rx = -Math.cos(a), rz = Math.sin(a), back = 0.24; this.shots.shell(m.x - Math.sin(a) * back + rx * 0.03, m.y - 0.01, m.z - Math.cos(a) * back + rz * 0.03, rx, rz); }
+  /** A hole where the bullet went in; the wall tells which way it faces. */
+  private bulletHole(x: number, y: number, z: number, dx: number, dy: number, dz: number, ground: boolean) {
+    if (Math.hypot(x - this.px, z - this.pz) > 45) return; if (ground) { this.shots.hole(x, groundHeightAt(x, z) + 0.004, z, 0, 1, 0); return; }
+    const c = this.hitWorld(x + dx * 0.05, z + dz * 0.05, 0.3, 0, 0, y); void dy; if (c.hit && Math.hypot(c.normalX, c.normalZ) > 0.5) this.shots.hole(x - dx * 0.01, y, z - dz * 0.01, c.normalX, 0, c.normalZ);
+  }
+  private at(v: THREE.Vector3) { return { x: v.x, y: v.y, z: v.z }; }
+  private officerFires(p: PedEntity, dist: number, flight: number) {
+    const v = this.activeVehicle, tx = v ? v.x : this.px, tz = v ? v.z : this.pz, dx = (tx - p.x) / dist, dz = (tz - p.z) / dist;
+    if (this.peds.some((q) => { if (q === p || q.koTimer > 0) return false; const ax = q.x - p.x, az = q.z - p.z, f = ax * dx + az * dz; return f > 0.4 && f < dist - 0.4 && Math.abs(ax * dz - az * dx) < 0.45; })) return;      // somebody is in the way
+    p.rig.triggerMuzzleFlash(); p.recoil = 1; this.sound.playGunshot(p.isSwat); this.ejectShell(p.rig); const from = p.rig.muzzle(_v2), y0 = p.y + 1.4, shown = v ? (clearFraction(p.x, y0, p.z, tx, v.y + 1.2, tz) >= 1 ? 1 : 0) : this.exposed(p.x, y0, p.z) * (this.pRollTimer > 0 || this.pDodge > 0 ? 0.15 : 1);
+    const hit = dist < 60 && Math.random() < accuracy(p.isSwat, dist, flight, shown, p.recoil > 1 ? 0 : 1);
+    const o = hit ? 0 : 0.45 + Math.random() * 0.9, a = Math.random() * 6.28, ex = tx + Math.cos(a) * o, ey = (v ? v.y + 0.9 : this.py + 1.15) + Math.sin(a) * o * 0.5, ez = tz - Math.sin(a) * o * 0.4; let end = 1;
+    if (!hit) { const k = 1.6, mx = from.x + (ex - from.x) * k, my = from.y + (ey - from.y) * k, mz = from.z + (ez - from.z) * k, c = clearFraction(from.x, from.y, from.z, mx, my, mz), ground = my < groundHeightAt(mx, mz) ? (from.y - groundHeightAt(ex, ez)) / Math.max(0.05, from.y - my) : 1; end = k * Math.min(c, ground); if (Math.min(c, ground) < 1) this.bulletHole(from.x + (ex - from.x) * end, from.y + (ey - from.y) * end, from.z + (ez - from.z) * end, dx, 0, dz, ground < c); if (Math.min(c, ground) < 1) this.impact(from.x + (ex - from.x) * end, from.y + (ey - from.y) * end, from.z + (ez - from.z) * end, -dx, -dz, 0xd6c7a8, 4); }
+    this.tracer(from.x, from.y, from.z, from.x + (ex - from.x) * end, from.y + (ey - from.y) * end, from.z + (ez - from.z) * end);
+    if (!hit) return; if (v) { v.health = Math.max(0, v.health - 2.5); this.impact(ex, ey, ez, -dx, -dz, 0xfbbf24, 3); if (Math.random() < 0.5) this.damagePlayer(p.isSwat ? 4 : 3, dx, dz, 'bullet'); } else this.damagePlayer(p.isSwat ? 6 : 7, dx, dz, 'bullet');
+  }
 
   // ------------------------------------------------------------------ police routing
   /** Next point on the road towards the suspect when buildings are in the way; null = go straight for them. */
@@ -3541,7 +3713,7 @@ export class Gta7GameEngine {
       if (v.stunTimer > 0) v.stunTimer = Math.max(0, v.stunTimer - dt);
 
       if (v === this.activeVehicle) {
-        this.playerRig.setSeatedPose(v.steerAngle, true, BARS[v.brand]);
+        this.playerRig.setSeatedPose(v.steerAngle, true, BARS[v.brand], { dt, ax: v.car.ax, ay: v.car.ay, shift: v.kind === 'hypercar' || v.kind === 'helicopter' ? 0 : this.shiftTime / 0.42, speed: v.speed });
         if (v.isPolice && v.rig.sirenRedMat && v.rig.sirenBlueMat) {
           const on = this.playerSirenActive || this.wanted.stars > 0;
           v.rig.sirenRedMat.emissiveIntensity = on && sirenFlash ? 3.0 : 0.25;
@@ -3615,27 +3787,7 @@ export class Gta7GameEngine {
 
       const speedSq = v.vx * v.vx + v.vz * v.vz;
       if (v.stunTimer > 0 || (!v.isTraffic && !v.isPolice && (speedSq > 0.015 || Math.abs(v.angularVel) > 0.015))) {
-        const kin = stepVehicleRigidDrive({
-          vx: v.vx,
-          vz: v.vz,
-          heading: v.heading,
-          angularVel: v.angularVel,
-          steerAngle: v.steerAngle * 0.8,
-          throttle: 0,
-          steerInput: 0,
-          handbrake: v.stunTimer > 0.15,
-          nitro: false,
-          maxSpeed: v.maxSpeed,
-          accel: v.accel,
-          handling: v.handling,
-          dt,
-        });
-        v.vx = kin.vx;
-        v.vz = kin.vz;
-        v.speed = kin.speed;
-        v.heading = kin.heading;
-        v.angularVel = kin.angularVel;
-        v.steerAngle = kin.steerAngle;
+        this.driveCar(v, { throttle: 0, steerInput: 0, handbrake: v.stunTimer > 0.15, nitro: false }, dt); this.tyreTrouble(v, false, dt, false);
 
         v.x = limitX(v.x + v.vx * dt);
         v.z = limitZ(v.z + v.vz * dt);
@@ -3655,8 +3807,6 @@ export class Gta7GameEngine {
         }
 
         v.y = groundHeightAt(v.x, v.z);
-        v.bodyPitch += (kin.bodyPitch - v.bodyPitch) * (1 - Math.exp(-8 * dt));
-        v.bodyRoll += (kin.bodyRoll - v.bodyRoll) * (1 - Math.exp(-8 * dt));
         v.wheelSpin += (v.speed / v.wheelR) * dt;
         for (const pivot of v.rig.frontSteerPivots) pivot.rotation.y = -v.steerAngle;
         for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
@@ -3665,7 +3815,7 @@ export class Gta7GameEngine {
       }
 
       if (activePursuit) {
-        const distToSuspect = Math.hypot(focusX - v.x, focusZ - v.z);
+        const S = this.suspect, known = S.lost < 1, chaseX = known ? focusX : S.x, chaseZ = known ? focusZ : S.z, distToSuspect = Math.hypot(chaseX - v.x, chaseZ - v.z);
         if (v.policeRole === 'roadblock' && distToSuspect < 19) {
           v.policeRole = 'interceptor';
         }
@@ -3674,10 +3824,10 @@ export class Gta7GameEngine {
           px: v.x,
           pz: v.z,
           pHeading: v.heading,
-          targetX: focusX,
-          targetZ: focusZ,
-          targetVx: focusVx,
-          targetVz: focusVz,
+          targetX: chaseX,
+          targetZ: chaseZ,
+          targetVx: known ? focusVx : 0,
+          targetVz: known ? focusVz : 0,
           targetHeading: focusHeading,
           role: v.policeRole,
           wantedStars: this.wanted.stars,
@@ -3689,7 +3839,7 @@ export class Gta7GameEngine {
         let targetSpd = cmd.targetSpeed;
         let braking = cmd.braking;
         v.track = null;
-        const way = this.chaseWaypoint(v, focusX, focusZ, distToSuspect, dt);
+        const way = this.chaseWaypoint(v, chaseX, chaseZ, distToSuspect, dt);
         if (way) {
           desiredHeading = Math.atan2(way.x - v.x, way.z - v.z);
           targetSpd = way.speed;
@@ -3736,28 +3886,10 @@ export class Gta7GameEngine {
         const backing = v.detour > 0;
         if (backing) { v.detour -= dt; throttle = -1; policeHandbrake = false; }
 
-        const kin = stepVehicleRigidDrive({
-          vx: v.vx,
-          vz: v.vz,
-          heading: v.heading,
-          angularVel: v.angularVel,
-          steerAngle: v.steerAngle,
-          throttle,
-          steerInput: backing ? -steerInput : steerInput,
-          handbrake: policeHandbrake,
-          nitro: false,
-          maxSpeed: Math.max(12, targetSpd),
-          accel: v.accel * 0.94,
-          handling: v.handling * 1.05,
-          dt,
-        });
-
-        v.vx = kin.vx;
-        v.vz = kin.vz;
-        v.speed = kin.speed;
-        v.heading = kin.heading;
-        v.angularVel = kin.angularVel;
-        v.steerAngle = kin.steerAngle;
+        if (v.disembark) { throttle = v.speed > 0.7 ? -1 : v.speed < -0.7 ? 1 : 0; policeHandbrake = Math.abs(v.speed) < 3; }
+        else if (v.speed > 4 && !braking) policeHandbrake = Math.abs(diff) > 1.1 && v.speed > 9;      // round a sharp corner on the handbrake
+        else if (v.speed > 4) policeHandbrake = false;
+        this.driveCar(v, { throttle, steerInput: backing ? -steerInput : steerInput, handbrake: policeHandbrake, nitro: false, grip: 1.12, sharp: true }, dt); this.tyreTrouble(v, false, dt, false);
 
         v.x = limitX(v.x + v.vx * dt);
         v.z = limitZ(v.z + v.vz * dt);
@@ -3775,8 +3907,6 @@ export class Gta7GameEngine {
         }
 
         v.y = groundHeightAt(v.x, v.z);
-        v.bodyPitch += (kin.bodyPitch - v.bodyPitch) * (1 - Math.exp(-8 * dt));
-        v.bodyRoll += (kin.bodyRoll - v.bodyRoll) * (1 - Math.exp(-8 * dt));
         v.wheelSpin += (v.speed / v.wheelR) * dt;
         for (const pivot of v.rig.frontSteerPivots) pivot.rotation.y = -v.steerAngle;
         for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
@@ -3795,15 +3925,15 @@ export class Gta7GameEngine {
             cruiserStunTimer: v.stunTimer,
           })
         ) {
-          this.deployPoliceOfficersFromCruiser(v);
+          v.disembark = true;
         }
+        if (v.disembark && (Math.abs(v.speed) < 0.7 || v.health < 20)) { v.disembark = false; this.deployPoliceOfficersFromCruiser(v); }
         continue;
       }
 
       const isAmbientTraffic = v.isTraffic || (v.isPolice && v.hasDriver && this.wanted.stars === 0);
       if (!isAmbientTraffic) {
-        v.bodyPitch *= Math.exp(-8 * dt);
-        v.bodyRoll *= Math.exp(-8 * dt);
+        v.car.ax *= Math.exp(-8 * dt); v.car.ay *= Math.exp(-8 * dt);
         v.rig.brakeLightMat.emissiveIntensity = 0.45;
         continue;
       }
@@ -3812,147 +3942,11 @@ export class Gta7GameEngine {
     }
 
     for (const ped of this.peds) {
-      if (ped.koTimer > 0) {
-        ped.koTimer -= dt;
-        ped.knockdownProgress = Math.min(1, ped.knockdownProgress + dt * 3.8);
-        if (ped.laserLine) ped.laserLine.visible = false;
-
-        const koPose = computeHumanoidPose({
-          locomotion: 'knockdown',
-          stridePhase: 0,
-          speedNorm: 0,
-          turnRate: 0,
-          breathTime: this.elapsed,
-          aiming: false,
-          recoil: 0,
-          meleeProgress: 0,
-          rollProgress: 0,
-          knockdownProgress: ped.knockdownProgress,
-          landCompression: 0,
-          verticalVelocity: 0,
-        });
-        ped.rig.setMotionContext({
-          locomotion: 'knockdown',
-          horizSpeed: 0,
-          forwardNorm: 0,
-          strafeNorm: 0,
-          turnRate: 0,
-          accelLean: 0,
-          aiming: false,
-          crouching: false,
-          recoil: 0,
-          verticalVelocity: 0,
-          rollProgress: 0,
-          slideProgress: 0,
-          vaultProgress: 0,
-          knockdownProgress: ped.knockdownProgress,
-        });
-        ped.rig.activity = 'none';
-        ped.rig.applyPose(koPose, dt);
-        ped.rig.root.position.set(ped.x, ped.y, ped.z);
-
-        if (ped.koTimer <= 0) {
-          ped.hp = ped.maxHp;
-          ped.knockdownProgress = 0;
-          ped.fleeing = !ped.isPolice;
-          ped.track = null;
-        }
-        continue;
-      }
-
-      ped.rig.updateMuzzleFlash(dt);
+      ped.rig.updateMuzzleFlash(dt); ped.stagger = Math.max(0, ped.stagger - dt);
       const distPlayer = Math.hypot(ped.x - focusX, ped.z - focusZ);
-
-      if (ped.isPolice && this.wanted.stars >= 1 && this.gameState === 'playing') {
-        const aimAngle = Math.atan2(focusX - ped.x, focusZ - ped.z);
-        ped.heading = aimAngle;
-        ped.rig.activity = 'none';
-        ped.track = null;
-        let moveSpd = 0;
-        let strafeVal = 0;
-
-        const arrestOnly = this.wanted.stars === 1 && !this.activeVehicle && this.pWeapon === 'unarmed';
-        const engageRange = arrestOnly ? 3.5 : ped.isSwat ? 36 : 30;
-
-        if (distPlayer > engageRange) {
-          moveSpd = ped.isSwat ? 5.6 : 5.3;
-          ped.x += Math.sin(aimAngle) * moveSpd * dt;
-          ped.z += Math.cos(aimAngle) * moveSpd * dt;
-          ped.telegraphTimer = 0;
-          if (ped.laserLine) ped.laserLine.visible = false;
-        } else if (!arrestOnly) {
-          if (ped.isSwat && distPlayer > 10) {
-            moveSpd = 2.1;
-            strafeVal = ped.strafeSign * 0.7;
-            if (Math.floor(this.elapsed * 0.7) % 2 === 0) ped.strafeSign = 1;
-            else ped.strafeSign = -1;
-            ped.x += -Math.cos(aimAngle) * ped.strafeSign * moveSpd * dt;
-            ped.z += Math.sin(aimAngle) * ped.strafeSign * moveSpd * dt;
-          }
-
-          ped.fireCooldown -= dt;
-          if (ped.fireCooldown <= 0.46 && ped.fireCooldown > 0 && ped.laserLine) {
-            ped.laserLine.visible = true;
-            const arr = ped.laserLine.geometry.attributes.position as THREE.BufferAttribute;
-            arr.setXYZ(0, ped.x, ped.y + 1.4, ped.z);
-            arr.setXYZ(1, focusX, this.py + 1.15, focusZ);
-            arr.needsUpdate = true;
-          } else if (ped.fireCooldown <= 0) {
-            if (ped.laserLine) ped.laserLine.visible = false;
-            ped.fireCooldown = ped.isSwat
-              ? Math.max(0.75, 1.45 - this.wanted.stars * 0.14)
-              : Math.max(1.05, 2.05 - this.wanted.stars * 0.18);
-            ped.rig.triggerMuzzleFlash();
-            this.sound.playGunshot(ped.isSwat);
-            if (distPlayer < 38 && (this.activeVehicle ? clearFraction(ped.x, ped.y + 1.4, ped.z, focusX, this.py + 1.2, focusZ) >= 1 : Math.random() < this.exposed(ped.x, ped.y + 1.4, ped.z))) {
-              this.damagePlayer(this.activeVehicle ? (ped.isSwat ? 6 : 4) : ped.isSwat ? 11 : 8);
-            }
-          }
-        }
-
-        const col = this.hitWorld(ped.x, ped.z, 0.42, 0, 0, ped.y);
-        ped.x = col.x;
-        ped.z = col.z;
-        ped.y = groundHeightAt(ped.x, ped.z);
-        ped.stridePhase += (Math.max(0.5, moveSpd) / 1.6) * Math.PI * 2 * dt;
-        const copLoco: LocomotionState = moveSpd > 3 ? 'jog' : moveSpd > 0.4 ? 'walk' : 'idle';
-        const copAiming = !arrestOnly && (moveSpd < 3.2 || ped.isSwat);
-        const pose = computeHumanoidPose({
-          locomotion: copLoco,
-          stridePhase: ped.stridePhase,
-          speedNorm: moveSpd / 8,
-          strafeNorm: strafeVal,
-          turnRate: 0,
-          breathTime: this.elapsed,
-          aiming: copAiming,
-          twoHandedWeapon: ped.isSwat,
-          recoil: 0,
-          meleeProgress: 0,
-          rollProgress: 0,
-          landCompression: 0,
-          verticalVelocity: 0,
-        });
-        ped.rig.setMotionContext({
-          locomotion: copLoco,
-          horizSpeed: moveSpd,
-          forwardNorm: moveSpd > 0.1 ? 1 : 0,
-          strafeNorm: strafeVal,
-          turnRate: 0,
-          accelLean: 0,
-          aiming: copAiming,
-          crouching: false,
-          recoil: 0,
-          verticalVelocity: 0,
-          rollProgress: 0,
-          slideProgress: 0,
-          vaultProgress: 0,
-          knockdownProgress: 0,
-        });
-        ped.rig.applyPose(pose, dt);
-        ped.rig.root.position.set(ped.x, ped.y, ped.z);
-        ped.rig.root.rotation.y = ped.heading;
-        continue;
-      }
+      if (ped.koTimer > 0) { this.stepFloored(ped, dt, distPlayer); continue; }
+      if (ped.foe) { this.stepFoe(ped, dt); continue; }
+      if (ped.isPolice && this.wanted.stars >= 1 && this.gameState === 'playing') { this.stepOfficer(ped, dt, distPlayer); continue; }
 
       if (ped.laserLine) ped.laserLine.visible = false;
 
@@ -4010,13 +4004,13 @@ export class Gta7GameEngine {
             const joltMag = Math.min(0.14, res.impactSpeed * 0.0055);
             const aFwdDot = Math.sin(a.heading) * res.normalX + Math.cos(a.heading) * res.normalZ;
             const aRightDot = Math.cos(a.heading) * res.normalX - Math.sin(a.heading) * res.normalZ;
-            a.bodyPitch = Math.max(-0.2, Math.min(0.2, a.bodyPitch - aFwdDot * joltMag));
-            a.bodyRoll = Math.max(-0.24, Math.min(0.24, a.bodyRoll + aRightDot * joltMag * 1.4));
+            a.car.vp -= aFwdDot * joltMag * 11;
+            a.car.vr += aRightDot * joltMag * 14;
 
             const bFwdDot = Math.sin(b.heading) * -res.normalX + Math.cos(b.heading) * -res.normalZ;
             const bRightDot = Math.cos(b.heading) * -res.normalX - Math.sin(b.heading) * -res.normalZ;
-            b.bodyPitch = Math.max(-0.2, Math.min(0.2, b.bodyPitch - bFwdDot * joltMag));
-            b.bodyRoll = Math.max(-0.24, Math.min(0.24, b.bodyRoll + bRightDot * joltMag * 1.4));
+            b.car.vp -= bFwdDot * joltMag * 11;
+            b.car.vr += bRightDot * joltMag * 14;
 
             const sparkCount = Math.min(18, Math.max(6, Math.round(res.impactSpeed * 0.75)));
             const cy = Math.max(a.y, b.y) + 0.68;
@@ -4067,7 +4061,7 @@ export class Gta7GameEngine {
       const exL = v.halfL + 0.55;
 
       const enteringThisCar = this.vehicleEntry && this.vehicleEntry.vehicle === v;
-      if (!this.activeVehicle && !enteringThisCar && this.coverCar !== v && this.pVaultTimer <= 0 && Math.abs(this.py - v.y) < 1.85) {
+      if (!this.activeVehicle && !enteringThisCar && this.coverCar !== v && this.pVaultTimer <= 0 && !this.floored && Math.abs(this.py - v.y) < 1.85) {
         const dx = this.px - v.x;
         const dz = this.pz - v.z;
         const localFwd = dx * sinH + dz * cosH;
@@ -4091,11 +4085,9 @@ export class Gta7GameEngine {
           this.playerRig.root.position.set(this.px, this.py, this.pz);
 
           if (vSpeedMag > 4.5 && v.crashCooldown <= 0) {
-            this.pvx += v.vx * 0.6 + pushX * 8;
-            this.pvz += v.vz * 0.6 + pushZ * 8;
-            this.pvy = Math.max(this.pvy, 3.2);
-            this.damagePlayer(Math.min(22, Math.round(vSpeedMag * 1.1)));
-            v.crashCooldown = 0.85;
+            this.damagePlayer(Math.round(vSpeedMag > 8 ? vSpeedMag * 2.6 : vSpeedMag * 1.2), v.vx / vSpeedMag, v.vz / vSpeedMag); v.crashCooldown = 0.85;
+            if (vSpeedMag > 6) this.floorPlayer(v.vx * 0.4, 0.9, v.vz * 0.4, localRight > 0 ? Point.KnR : Point.KnL, 1.4, { x: v.vx * 0.72, y: Math.min(3, vSpeedMag * 0.16), z: v.vz * 0.72 });
+            else { this.pvx += v.vx * 0.6; this.pvz += v.vz * 0.6; }
           }
         }
       }
@@ -4120,18 +4112,17 @@ export class Gta7GameEngine {
               ped.z += cosH * sgn * (penFwd + 0.25);
             }
             ped.rig.root.position.set(ped.x, ped.y, ped.z);
-            if (vSpeedMag > 6.2) {
-              ped.hp = 0;
-              ped.koTimer = 14;
-              ped.knockdownProgress = 0.1;
-              ped.fleeing = true;
+            if (vSpeedMag > 4.2) {
+              const hard = vSpeedMag > 9, k = Math.min(1.1, 0.55 + vSpeedMag * 0.02); ped.hp = hard ? 0 : Math.max(5, ped.hp - vSpeedMag * 7);
+              this.floorPed(ped, v.vx * 0.35, 0.9, v.vz * 0.35, localRight > 0 ? Point.KnR : Point.KnL, hard ? 0 : 4 + Math.random() * 4, hard, { x: v.vx * k, y: Math.min(3.2, vSpeedMag * 0.16), z: v.vz * k });
+              v.vx *= 0.97; v.vz *= 0.97;
               if (v === this.activeVehicle) {
-                this.sound.playCrash(0.45);
+                this.sound.playThud(Math.min(1, 0.4 + vSpeedMag * 0.03)); this.camTrauma = Math.min(1, this.camTrauma + 0.25); this.lastViolence = this.elapsed;
                 this.wanted = addWantedHeat(this.wanted, ped.isPolice ? 85 : 35);
                 this.spawnLootDrop(ped.x, ped.y, ped.z, ped.isPolice);
               }
             } else {
-              ped.fleeing = true;
+              ped.fleeing = !ped.isPolice;
             }
           }
         }
@@ -4141,17 +4132,7 @@ export class Gta7GameEngine {
     for (let i = 0; i < n; i++) {
       const v = this.vehicles[i];
       if (v.kind === 'helicopter') continue;
-      const damageSag = v.health < 45 ? (45 - v.health) * 0.0012 : 0;
-      v.rig.root.position.set(v.x, v.y, v.z);
-      v.rig.root.rotation.order = 'YXZ';
-      v.rig.root.rotation.y = v.heading;
-      const fx = Math.sin(v.heading) * v.halfL * 0.6, fz = Math.cos(v.heading) * v.halfL * 0.6;
-      const slope = v.grounded && Math.hypot(v.x - this.px, v.z - this.pz) < 160 ? -Math.atan2(groundHeightAt(v.x + fx, v.z + fz) - groundHeightAt(v.x - fx, v.z - fz), v.halfL * 1.2) : 0;
-      v.rig.root.rotation.x += (Math.max(-0.5, Math.min(0.5, slope)) - v.rig.root.rotation.x) * 0.25;
-      v.rig.bodyGroup.rotation.x = v.bodyPitch + damageSag;
-      v.rig.bodyGroup.rotation.z = v.bodyRoll + damageSag * 0.65;
-      const groundAtV = groundHeightAt(v.x, v.z);
-      v.rig.contactShadow.position.y = Math.max(0.03, groundAtV - v.y + 0.03);
+      this.settle(v, _dt);
 
       if (v === this.activeVehicle) {
         this.px = v.x;
@@ -4162,11 +4143,11 @@ export class Gta7GameEngine {
     }
   }
 
-  private damagePlayer(amount: number) {
-    if (this.gameState !== 'playing') return;
-    this.camTrauma = Math.min(1, this.camTrauma + 0.35);
-    this.playerRig.triggerHitFlinch(-0.28);
-    this.sound.playCrash(0.5);
+  private damagePlayer(amount: number, dx = 0, dz = 0, by: 'bullet' | 'fist' | 'car' = 'car') {
+    if (this.gameState !== 'playing' || this.pDying > 0) return;
+    this.camTrauma = Math.min(1, this.camTrauma + Math.min(0.35, 0.12 + amount * 0.015));
+    if (dx || dz) { this.playerRig.shove(dx * 2.4, dz * 2.4); this.kickP += by === 'fist' ? -0.05 : 0.02; this.kickY += (dx * Math.cos(this.camYaw) - dz * Math.sin(this.camYaw)) * 0.05; } else this.playerRig.triggerHitFlinch(-0.28);
+    if (by === 'car') this.sound.playCrash(0.5); else if (by === 'bullet') this.sound.playPunch(0.6);
     if (this.pArmor > 0) {
       const absorbed = Math.min(this.pArmor, amount * 0.7);
       this.pArmor = Math.max(0, this.pArmor - absorbed);
@@ -4176,7 +4157,13 @@ export class Gta7GameEngine {
     }
 
     if (this.pHealth <= 0) {
-      this.cancelVehicleEntry();
+      if (!this.activeVehicle && !this.vehicleEntry) { this.floorPlayer(dx * 3.4, 0.5, dz * 3.4, by === 'fist' ? Point.Head : Math.random() < 0.5 ? Point.ShL : Point.ShR, 9); this.pDying = 2.6; this.emitHud(); return; }
+      this.gameOver();
+    }
+  }
+  private gameOver() {
+    {
+      this.cancelVehicleEntry(); this.pDying = 0;
       this.gameState = 'gameover';
       document.body.dataset.state = 'gameover';
       this.mouseAimLocked = false;
@@ -4189,7 +4176,7 @@ export class Gta7GameEngine {
   }
 
   private updateWantedAndBusted(dt: number) {
-    let minPoliceDist = 999;
+    let minPoliceDist = 999, seen = false;
     let closeArrestOfficer = false;
     const focusX = this.activeVehicle ? this.activeVehicle.x : this.px;
     const focusZ = this.activeVehicle ? this.activeVehicle.z : this.pz;
@@ -4200,21 +4187,25 @@ export class Gta7GameEngine {
     for (const v of this.vehicles) {
       if (v.isPolice && v.hasDriver && !v.destroyed && v !== this.activeVehicle) {
         const d = Math.hypot(v.x - focusX, v.z - focusZ);
-        if (d < minPoliceDist) minPoliceDist = d;
-        if (d < 6.4 && Math.abs(v.speed) < 3.5) closeArrestOfficer = true;
+        v.lookIn = (v.lookIn ?? Math.random() * 0.3) - dt; if (v.lookIn <= 0) { v.lookIn = 0.3; v.sees = d < 110 && clearFraction(v.x, v.y + 1.3, v.z, focusX, this.py + 1.3, focusZ) >= 1; }
+        if (v.sees || d < 9) { seen = true; if (d < minPoliceDist) minPoliceDist = d; }
+        if (this.activeVehicle && d < 6.4 && Math.abs(v.speed) < 3.5) closeArrestOfficer = true;
       }
     }
     for (const p of this.peds) {
       if (p.isPolice && p.koTimer <= 0) {
         const d = Math.hypot(p.x - focusX, p.z - focusZ);
-        if (d < minPoliceDist) minPoliceDist = d;
-        if (d < 4.4) closeArrestOfficer = true;
+        if (p.sees || d < 3) { seen = true; if (d < minPoliceDist) minPoliceDist = d; }
+        if (d < (this.activeVehicle ? 3.6 : 1.9) && !p.foe && p.stagger <= 0) closeArrestOfficer = true;
       }
     }
     if (this.policeHeli && this.policeHeli.rig.root.visible) {
       const hd = Math.hypot(this.policeHeli.x - focusX, this.policeHeli.z - focusZ);
-      if (hd < minPoliceDist) minPoliceDist = hd;
+      if (hd < 110) seen = true; if (hd < minPoliceDist) minPoliceDist = hd;
     }
+    const S = this.suspect;
+    if (seen || this.wanted.stars === 0) { S.lost = 0; S.x = focusX; S.z = focusZ; S.vx = this.activeVehicle ? this.activeVehicle.vx : this.pvx; S.vz = this.activeVehicle ? this.activeVehicle.vz : this.pvz; }
+    else { S.lost += dt; if (S.lost < 2.5) { const c = this.hitWorld(S.x + S.vx * dt, S.z + S.vz * dt, 0.6); S.x = c.x; S.z = c.z; } }      // they guess where he went on to
 
     if (this.wanted.stars > this.stats.maxWanted) {
       this.stats.maxWanted = this.wanted.stars;
@@ -4226,9 +4217,10 @@ export class Gta7GameEngine {
       playerSpd < 2.2 &&
       this.activeVehicle?.kind !== 'helicopter' &&
       this.pRollTimer <= 0 &&
-      this.pSlideTimer <= 0
+      this.pSlideTimer <= 0 && !this.pSwing && !this.pBlock && this.pDying <= 0
     ) {
       this.bustedProgress = Math.min(1, this.bustedProgress + dt * 0.36);
+      if (this.bustedProgress > 0.72 && !this.cuffed) { this.cuffed = true; this.sound.playCuffs(); }
       if (this.bustedProgress >= 1) {
         this.pCash = Math.max(0, this.pCash - 1000);
         this.saveProgress();
@@ -4236,7 +4228,7 @@ export class Gta7GameEngine {
         return;
       }
     } else {
-      this.bustedProgress = Math.max(0, this.bustedProgress - dt * 0.85);
+      this.bustedProgress = Math.max(0, this.bustedProgress - dt * 0.85); if (this.bustedProgress < 0.5) this.cuffed = false;
     }
 
     const stealthMult = !this.activeVehicle && this.pCrouching ? 0.62 : 1.0;
@@ -4406,15 +4398,17 @@ export class Gta7GameEngine {
     e.swingX += ((Math.abs(dy) < 0.5 ? (dy / Math.max(dt, 1e-3)) * 0.011 : 0) - e.swingX) * k; e.swingY += ((dp / Math.max(dt, 1e-3)) * 0.008 - e.swingY) * k;
     e.yaw = turnTo(v ? v.heading : this.playerRig.root.rotation.y, this.camYaw + this.kickY); e.pitch = this.camPitch - this.kickP; this.playerRig.eyes = e;
   }
-  private coverTurn = 0;
+  private kickLook = 0; private coverTurn = 0; private bendLook = 0; private jolt = 0; private pressX = 0; private pressZ = 0;
   /** Through the player's own eyes, on foot, in every car scene and behind the wheel. */
   private updateEyes(dt: number) {
     const v = this.activeVehicle, seq = this.vehicleEntry, rig = this.playerRig, cam = this.camera, c = this.cover, armed = this.pWeapon !== 'unarmed', g = armed ? GUNS[this.pWeapon as 'pistol'] : null, speed = Math.hypot(this.pvx, this.pvz);
     if (!rig.eyes) this.aimEyes(dt);
     this.setNear(0.06); this.camTrauma = Math.max(0, this.camTrauma - dt * 1.9);
-    if (v) {                                                       // the head turns with the car
+    if (v) {                                                       // the head turns with the car, looks into the bend and is pushed about by it
+      const c = v.car, fly = v.kind === 'helicopter', look = this.sinceLook > 1.2 && !fly ? Math.max(-0.34, Math.min(0.34, v.angularVel * 0.24 - v.steerAngle * 0.16 * Math.min(1, Math.abs(v.speed) / 6))) : 0;
+      this.bendLook += (look - this.bendLook) * (1 - Math.exp(-4.5 * dt)); this.jolt += (this.roughness * Math.min(1, Math.abs(v.speed) / 16) * (v.grounded ? 1 : 0) - this.jolt) * (1 - Math.exp(-6 * dt)); this.pressX += ((fly ? 0 : c.ay) - this.pressX) * (1 - Math.exp(-6 * dt)); this.pressZ += ((fly ? 0 : c.ax) - this.pressZ) * (1 - Math.exp(-6 * dt));
       const d = turnTo(this.eyeCar, v.heading); if (Math.abs(d) < 0.4) this.camYaw += d;
-      if (this.sinceLook > 1.2 && Math.abs(v.speed) > 2) { const k = 1 - Math.exp(-3 * dt); this.camYaw += turnTo(this.camYaw, v.heading) * k; this.camPitch += (0.06 - this.camPitch) * k; }
+      if (this.sinceLook > 1.2 && Math.abs(v.speed) > 2) { const k = 1 - Math.exp(-3 * dt); this.camYaw += turnTo(this.camYaw, v.heading) * k; this.camPitch += (0.13 - this.camPitch) * k; }
       this.eyeCar = v.heading;
     } else if (seq && this.sinceLook > 0.5 && seq.phase !== 'approach') {   // look at what the hands are doing
       const car = seq.vehicle, t = seq.phase === 'enter' || seq.phase === 'exit' ? null : seq.victim ? seq.victim.joint('Head', _v2) : _v2.set(car.rig.driverSeat.position.x, 0, car.rig.driverSeat.position.z).applyAxisAngle(_up, car.heading).add(_v4.set(car.x, car.y + 1, car.z));
@@ -4422,23 +4416,30 @@ export class Gta7GameEngine {
       this.camYaw += turnTo(this.camYaw, yaw) * k; this.camPitch += (this.tilt(pitch * 0.85) - this.camPitch) * k; this.eyeCar = car.heading;
     }
     const aim = this.rightMouseDown && !seq && !v && g ? 1 : 0; this.aimK += (aim - this.aimK) * (1 - Math.exp(-14 * dt));
-    const fov = v ? 62 + Math.min(10, Math.abs(v.speed) * 0.16) : THREE.MathUtils.lerp(68 + (speed > 6 ? 5 : 0), g ? g.fov + 9 : 60, this.aimK);
+    const fov = v ? 61 + Math.min(15, Math.abs(v.speed) * 0.26) + Math.max(-1.5, Math.min(3, this.pressZ * 0.35)) : THREE.MathUtils.lerp(68 + (speed > 6 ? 5 : 0), g ? g.fov + 9 : 60, this.aimK);
     if (Math.abs(cam.fov - fov) > 0.03) { cam.fov += (fov - cam.fov) * (1 - Math.exp(-(aim ? 15 : 8) * dt)); cam.updateProjectionMatrix(); }
-    const p = rig.eye(_eye), shake = this.camTrauma * this.camTrauma * 0.05;
+    const p = rig.eye(_eye); if (v && v.kind !== 'moto' && v.kind !== 'helicopter') { const a = v.heading; p.x -= Math.sin(a) * 0.05 + Math.cos(a) * 0.03; p.z -= Math.cos(a) * 0.05 - Math.sin(a) * 0.03; p.y += 0.02; }   // leans back and away from the pillar
+    const legUp = this.pSwing && isKick(this.pSwing.blow) ? Math.sin(Math.min(1, this.pSwing.t / this.pSwing.end) * Math.PI) * 0.2 : 0; this.kickLook += (legUp - this.kickLook) * (1 - Math.exp(-14 * dt));
+    const shake = this.camTrauma * this.camTrauma * 0.05;
     if (!v) {
       if (c?.low && this.peekK < 0.6) p.y = Math.max(p.y, Math.min(p.y + 0.4, this.py + c.top + 0.16));
       p.y = Math.max(p.y, groundHeightAt(p.x, p.z) + 0.22);
       if (!seq && !c) { const k = clearFraction(this.px, p.y, this.pz, p.x + (p.x - this.px) * 0.8, p.y, p.z + (p.z - this.pz) * 0.8); if (k < 1) { const s = Math.max(0, k * 1.8 - 0.35); p.x = this.px + (p.x - this.px) * Math.min(1, s); p.z = this.pz + (p.z - this.pz) * Math.min(1, s); } }
     }
     const rx = -Math.cos(this.camYaw), rz = Math.sin(this.camYaw), side = v ? 0 : (this.pvx * rx + this.pvz * rz) * 0.0035, lean = c && this.peek === 'corner' ? Math.sign(this.peekStep.x * rx + this.peekStep.z * rz) * 0.1 * this.peekK : 0;
-    this.eyeRoll += ((v ? Math.max(-0.05, Math.min(0.05, v.steerAngle * Math.min(1, Math.abs(v.speed) / 20) * 0.09)) : lean + side) - this.eyeRoll) * (1 - Math.exp(-7 * dt));
+    this.eyeRoll += ((v ? Math.max(-0.07, Math.min(0.07, -this.pressX * 0.0055)) : lean + side) - this.eyeRoll) * (1 - Math.exp(-7 * dt));
     // back against a tall wall: nobody stares into the bricks, the head turns along the wall to the open side until he leans out
     let glance = 0;
     if (c && !c.low && !v) { const wall = Math.atan2(-c.nx, -c.nz), rel = turnTo(wall, this.camYaw), way = c.corner || c.side, open = Math.sign(turnTo(wall, Math.atan2(c.tx * way, c.tz * way))) || 1, to = open * 1.5 + rel * 0.25; if (Math.abs(rel) < 1.35) glance = (to - rel) * (1 - this.peekK); }
     this.coverTurn += (glance - this.coverTurn) * (1 - Math.exp(-(this.peekK > 0.05 ? 16 : 6) * dt));
+    if (v && v.kind !== 'helicopter') {                            // the road comes up through the seat
+      const t = this.elapsed, j = this.jolt, n = (Math.sin(t * 31.7) + Math.sin(t * 47.3 + 1.3) * 0.7 + Math.sin(t * 73.1 + 4) * 0.4) * 0.5, idle = Math.sin(t * 88) * 0.00035 * (1 - Math.min(1, Math.abs(v.speed) / 5));
+      p.y += n * 0.012 * j + idle; p.x += Math.sin(t * 27.1 + 2) * 0.005 * j;
+    }
     cam.position.set(p.x + (Math.random() - 0.5) * shake, p.y + (Math.random() - 0.5) * shake, p.z);
-    _eyeQ.setFromEuler(_eyeE.set(-(this.camPitch - this.kickP), (v ? turnTo(v.heading, this.camYaw) : this.camYaw + this.coverTurn) + this.kickY + Math.PI, -this.eyeRoll, 'YXZ'));
-    if (v) cam.quaternion.copy(rig.root.getWorldQuaternion(_eyeQ2)).multiply(_eyeQ); else cam.quaternion.copy(_eyeQ);
+    _eyeQ.setFromEuler(_eyeE.set(-(this.camPitch - this.kickP + this.kickLook + (v ? Math.max(-0.03, Math.min(0.05, -this.pressZ * 0.0045)) : 0)), (v ? turnTo(v.heading, this.camYaw) + this.bendLook : this.camYaw + this.coverTurn) + this.kickY + Math.PI, -this.eyeRoll, 'YXZ'));
+    if (v) { cam.quaternion.copy(rig.root.getWorldQuaternion(_eyeQ2)).multiply(_eyeQ); if (v.kind === 'moto' && v.halfW < 0.5) cam.rotateZ(v.car.roll * 0.6 * Math.cos(this.camYaw - v.heading)); }      // a rider keeps his head level
+    else cam.quaternion.copy(_eyeQ);
     this.camPos.copy(p); this.camLook.copy(p).add(cam.getWorldDirection(_v4).multiplyScalar(12)); this.camPivot.set(this.px, this.py + 1.5, this.pz); this.footTime = 1;
   }
 
@@ -4624,6 +4625,7 @@ export class Gta7GameEngine {
   }
 
   public dispose() {
+    this.shots.dispose();
     this.cockpit.dispose();
     this.disposed = true;
     disposeEnvironments();

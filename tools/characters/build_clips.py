@@ -10,8 +10,8 @@ from bones import *
 RB, SOLDIER, FRAMES, WORK, MODE = sys.argv[1:6]
 T = lambda *n: list(n)
 # name in the game -> (take, frames per second kept)
-STILL = T("idle_neutral_01", "idle_neutral_03", "idle_neutral_05", "idle_neutral_07", "idle_look_around_01", "idle_look_around_02", "idle_waiting_01", "idle_breathe_01", "idle_scratch_head_01", "idle_shake_arms_01", "idle_touch_face_01", "idle_stretch_arms_01", "idle_nervous_01", "gestic_talk_neutral_01", "gestic_talk_neutral_02", "gestic_talk_neutral_03", "gestic_talk_relaxed_01", "gestic_talk_relaxed_02", "gestic_listen_neutral_01", "gestic_listen_neutral_02", "gestic_listen_accept_01", "gestic_listen_relaxed_01", "gestic_laugh_loud", "gestic_laugh_low", "cell_phone_textmessage", "hold_bag_idle", "sit_chair_idle_neutral_01", "sit_chair_idle_look_around", "sit_chair_idle_waiting_01", "dancing_neutral", "dancing_cool", "wave_01", "claphands_01", "crouch_idle", "gestic_shrug_01", "gestic_talk_excited_01")
-MOVE = dict(m=T("walk_neutral_01", "walk_neutral_02", "walk_cool_01", "walk_slow_01", "walk_stroll_01", "walk_fast_01", "run_slow_01", "run_neutral_01", "run_fast_01"), f=T("walk_neutral_01", "walk_neutral_02", "walk_slow_01", "walk_fast_01", "run_neutral_01"))
+STILL = T("idle_neutral_01", "idle_neutral_03", "idle_neutral_05", "idle_neutral_07", "idle_look_around_01", "idle_look_around_02", "idle_waiting_01", "idle_breathe_01", "idle_scratch_head_01", "idle_shake_arms_01", "idle_touch_face_01", "idle_stretch_arms_01", "idle_nervous_01", "gestic_talk_neutral_01", "gestic_talk_neutral_02", "gestic_talk_neutral_03", "gestic_talk_relaxed_01", "gestic_talk_relaxed_02", "gestic_listen_neutral_01", "gestic_listen_neutral_02", "gestic_listen_accept_01", "gestic_listen_relaxed_01", "gestic_laugh_loud", "gestic_laugh_low", "cell_phone_textmessage", "hold_bag_idle", "sit_chair_idle_neutral_01", "sit_chair_idle_look_around", "sit_chair_idle_waiting_01", "dancing_neutral", "dancing_cool", "wave_01", "claphands_01", "crouch_idle", "gestic_shrug_01", "gestic_talk_excited_01", "take_picture", "cheer_02")
+MOVE = dict(m=T("walk_neutral_01", "walk_neutral_02", "walk_cool_01", "walk_slow_01", "walk_stroll_01", "walk_fast_01", "run_slow_01", "run_neutral_01", "run_fast_01", "run_injured"), f=T("walk_neutral_01", "walk_neutral_02", "walk_slow_01", "walk_fast_01", "run_neutral_01", "run_injured"))
 RENAME = {"f_hold_bag_idle": "f_hold_bag_idle_01"}
 
 
@@ -63,6 +63,7 @@ if __name__ == "__main__":
     else:
         clips = [(t[0], np.load(f"{WORK}/{t[0]}.npz")) for t in takes()]; enc = lambda a: (np.clip(a, -1, 1) * 32767).round().astype("<i2").tobytes()
         if os.path.exists(f"{WORK}/guard.npz"): clips.append(("guard", np.load(f"{WORK}/guard.npz")))      # armed stance, body only
+        clips += [(os.path.basename(p)[:-4], np.load(p)) for p in sorted(glob.glob(f"{WORK}/act_*.npz"))]                     # one-shot actions, see build_actions.py
         head = json.dumps(dict(body=BODY, hands=HANDS, clips=[dict(name=n, fps=round(float(c["fps"]), 3), frames=len(c["q"]), fingers=c["q"].shape[1] > 22, stride=round(float(c["travel"]), 4), cycles=int(c["cycles"]), low=round(float(c["low"]), 4)) for n, c in clips])).encode(); head += b" " * (-len(head) % 4); body = b""
         for n, c in clips:                                       # fingers move slowly: half the rate is enough
             q, h = c["q"], c["h"]; body += enc(q[:, :22]) + h.astype("<f4").tobytes() + (enc(q[::3, 22:]) if q.shape[1] > 22 else b"")

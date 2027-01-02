@@ -120,7 +120,12 @@ export class RoadGraph {
   }
 
   /** A* over travel time, from any position to any position. Honours one-way streets. */
-  route(x0: number, z0: number, x1: number, z1: number): Route | null {
+  private paths: number[][] | null = null;
+  /** every road out of a crossing, one-way or not: nobody on foot cares */
+  private footways() { if (!this.paths) { this.paths = this.nodes.map(() => []); this.edges.forEach((e, i) => { this.paths![e.a].push(i * 2); this.paths![e.b].push(i * 2 + 1); }); } return this.paths; }
+  /** `walking`: the shortest way instead of the quickest, one-way streets in both directions */
+  route(x0: number, z0: number, x1: number, z1: number, walking = false): Route | null {
+    const pace = (e: { speed: number }) => (walking ? 18 : e.speed), way = walking ? this.footways() : null;
     const S = this.nearest(x0, z0, 900), T = this.nearest(x1, z1, 900);
     if (!S || !T) return null;
     const es = this.edges[S.edge], et = this.edges[T.edge];
@@ -146,19 +151,19 @@ export class RoadGraph {
     };
     const h = (n: number) => Math.hypot(this.nodes[n].x - T.x, this.nodes[n].z - T.z) / 18;
     const seed = (n: number, c: number, tag: number) => { if (c < g[n]) { g[n] = c; from[n] = tag; push(c + h(n), n); } };
-    seed(es.b, (es.len - S.s) / es.speed, -2);
-    if (!es.oneway) seed(es.a, S.s / es.speed, -3);
+    seed(es.b, (es.len - S.s) / pace(es), -2);
+    if ((walking || !es.oneway)) seed(es.a, S.s / pace(es), -3);
     let best = Infinity, exit = -1;               // exit: 0 enter target edge from a, 1 from b, 2 same edge
-    if (S.edge === T.edge && (!es.oneway || T.s >= S.s)) { best = Math.abs(T.s - S.s) / es.speed; exit = 2; }
+    if (S.edge === T.edge && ((walking || !es.oneway) || T.s >= S.s)) { best = Math.abs(T.s - S.s) / pace(es); exit = 2; }
     while (heap.length) {
       const [f, n] = pop();
       if (f >= best) break;
       if (done[n]) continue;
       done[n] = 1;
-      if (n === et.a && g[n] + T.s / et.speed < best) { best = g[n] + T.s / et.speed; exit = 0; }
-      if (!et.oneway && n === et.b && g[n] + (et.len - T.s) / et.speed < best) { best = g[n] + (et.len - T.s) / et.speed; exit = 1; }
-      for (const d of this.nodes[n].out) {
-        const e = this.edges[d >> 1], m = this.end(d), c = g[n] + e.len / e.speed + 0.6;
+      if (n === et.a && g[n] + T.s / pace(et) < best) { best = g[n] + T.s / pace(et); exit = 0; }
+      if ((walking || !et.oneway) && n === et.b && g[n] + (et.len - T.s) / pace(et) < best) { best = g[n] + (et.len - T.s) / pace(et); exit = 1; }
+      for (const d of way ? way[n] : this.nodes[n].out) {
+        const e = this.edges[d >> 1], m = this.end(d), c = g[n] + e.len / pace(e) + (walking ? 0 : 0.6);
         if (c < g[m]) { g[m] = c; from[m] = d; push(c + h(m), m); }
       }
     }

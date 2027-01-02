@@ -572,7 +572,7 @@ function DesktopHud({
             </div>
           ) : (
             <div className="text-right text-[11px] text-slate-200/85 hud-text-stroke hidden sm:block">
-              [Q] Cover · [Ctrl] Crouch · [C] Slide/Roll · [Space] Hood Vault · [1-4] Weapons · [E] Drive · [P] Mechanic
+              {hud.weapon === 'unarmed' ? '[LMB] Punch · [RMB] Block · [Space] Jump/Dodge' : '[Q] Cover · [RMB] Aim · [Space] Hood Vault'} · [Ctrl] Crouch · [C] Slide/Roll · [1-4] Weapons · [E] Drive · [P] Mechanic
             </div>
           )}
         </div>

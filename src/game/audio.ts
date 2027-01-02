@@ -18,6 +18,7 @@ export class SoundEngine {
   private radioStep = 0;
   private sirenPhase = 0;
   private noiseBuffer: AudioBuffer | null = null;
+  private windGain: GainNode | null = null; private windFilter: BiquadFilterNode | null = null; private driftTone: BiquadFilterNode | null = null;
 
   public readonly stations = [
     'Radio Off',
@@ -95,6 +96,12 @@ export class SoundEngine {
       driftFilter.connect(this.driftGain);
       this.driftGain.connect(this.masterGain);
       this.driftNoise.start();
+      // wind and rolling tyres
+      this.windFilter = this.ctx.createBiquadFilter(); this.windFilter.type = 'lowpass'; this.windFilter.frequency.value = 300;
+      this.windGain = this.ctx.createGain(); this.windGain.gain.value = 0;
+      const wind = this.ctx.createBufferSource(); wind.buffer = this.noiseBuffer; wind.loop = true; wind.playbackRate.value = 0.7;
+      wind.connect(this.windFilter); this.windFilter.connect(this.windGain); this.windGain.connect(this.masterGain); wind.start();
+      this.driftTone = driftFilter;
     } catch {
     }
   }
@@ -125,6 +132,8 @@ export class SoundEngine {
     speedRatio: number;
     rpmRatio?: number;
     drifting: boolean;
+    /** 0..1 rubber sliding, m/s, foot down, ground roughness, heard from the driver's seat, big engine */
+    slip?: number; speed?: number; load?: number; rough?: number; inside?: boolean; heavy?: boolean;
     wantedStars: number;
     playerSirenActive?: boolean;
     paused: boolean;
@@ -136,7 +145,7 @@ export class SoundEngine {
     if (params.paused || this.muted) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.05);
       this.sirenGain?.gain.setTargetAtTime(0, now, 0.05);
-      this.driftGain?.gain.setTargetAtTime(0, now, 0.05);
+      this.driftGain?.gain.setTargetAtTime(0, now, 0.05); this.windGain?.gain.setTargetAtTime(0, now, 0.05);
       return;
     }
 
@@ -149,18 +158,25 @@ export class SoundEngine {
         this.engineGain.gain.setTargetAtTime(0.14 + chop * 0.08, now, 0.05);
       } else {
         const rpm = params.rpmRatio ?? (params.speedRatio * 4.2) % 1;
-        const rpmFreq = 44 + rpm * 102 + params.speedRatio * 38;
-        this.engineOsc1.frequency.setTargetAtTime(rpmFreq, now, 0.05);
-        this.engineOsc2.frequency.setTargetAtTime(rpmFreq * 1.98, now, 0.05);
-        this.engineFilter.frequency.setTargetAtTime(210 + rpm * 520 + params.speedRatio * 340, now, 0.06);
-        this.engineGain.gain.setTargetAtTime(0.08 + params.speedRatio * 0.09, now, 0.06);
+        // the pitch is the revs alone, so every gear change is heard; the foot on the pedal opens the sound up
+        const load = params.load ?? 0, rpmFreq = (params.heavy ? 26 : 38) + rpm * (params.heavy ? 78 : 150), muffled = params.inside ? 0.62 : 1;
+        this.engineOsc1.frequency.setTargetAtTime(rpmFreq, now, 0.035);
+        this.engineOsc2.frequency.setTargetAtTime(rpmFreq * 1.495, now, 0.035);
+        this.engineFilter.frequency.setTargetAtTime((170 + rpm * 620 + load * 420 * (0.4 + rpm)) * muffled, now, 0.05);
+        this.engineGain.gain.setTargetAtTime(0.055 + rpm * 0.05 + load * 0.055, now, 0.05);
       }
     } else {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
     }
 
     if (this.driftGain) {
-      this.driftGain.gain.setTargetAtTime(params.inVehicle && !params.isHeli && params.drifting ? 0.11 : 0, now, 0.05);
+      this.driftGain.gain.setTargetAtTime(params.inVehicle && !params.isHeli ? Math.max(0, (params.slip ?? 0) - 0.3) * 0.17 : 0, now, 0.04);
+      this.driftTone?.frequency.setTargetAtTime(980 + (params.slip ?? 0) * 420 + (params.speed ?? 0) * 9, now, 0.05);
+    }
+    if (this.windGain && this.windFilter) {
+      const v = params.inVehicle && !params.isHeli ? params.speed ?? 0 : 0, rough = (params.rough ?? 0) * Math.min(1, v / 12);
+      this.windGain.gain.setTargetAtTime(Math.min(0.2, v * v * 0.00011 + v * 0.0012 + rough * 0.09), now, 0.08);
+      this.windFilter.frequency.setTargetAtTime((240 + v * 22 + rough * 300) * (params.inside ? 0.6 : 1), now, 0.1);
     }
 
     const sirenOn = params.wantedStars > 0 || Boolean(params.playerSirenActive);
@@ -399,6 +415,27 @@ export class SoundEngine {
     src.start(now + 0.15);
     src.stop(now + 0.28);
   }
+
+  /** filtered noise that dies away: the base of every thump, swish and clack below */
+  private puff(type: BiquadFilterType, from: number, to: number, q: number, loud: number, secs: number, delay = 0) {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const t = this.ctx.currentTime + delay, src = this.ctx.createBufferSource(), f = this.ctx.createBiquadFilter(), g = this.ctx.createGain(); src.buffer = this.noiseBuffer;
+    f.type = type; f.Q.value = q; f.frequency.setValueAtTime(from, t); f.frequency.exponentialRampToValueAtTime(Math.max(20, to), t + secs); g.gain.setValueAtTime(loud, t); g.gain.exponentialRampToValueAtTime(0.001, t + secs);
+    src.connect(f); f.connect(g); g.connect(this.masterGain); src.start(t, Math.random() * 1.5); src.stop(t + secs + 0.02);
+  }
+  private tone(from: number, to: number, loud: number, secs: number, delay = 0) {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime + delay, o = this.ctx.createOscillator(), g = this.ctx.createGain(); o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + secs); g.gain.setValueAtTime(loud, t); g.gain.exponentialRampToValueAtTime(0.001, t + secs); o.connect(g); g.connect(this.masterGain); o.start(t); o.stop(t + secs + 0.02);
+  }
+  public playShift(heavy: boolean) { this.puff('bandpass', heavy ? 700 : 1500, 500, 4, 0.1, 0.05); this.puff('bandpass', heavy ? 500 : 1100, 300, 4, 0.12, 0.06, 0.11); if (heavy) this.puff('highpass', 3000, 2000, 0.7, 0.07, 0.3, 0.2); }
+  /** something heavy lands: springs, or a body */
+  public playThud(k: number) { this.tone(95, 38, 0.42 * k, 0.2); this.puff('lowpass', 420, 110, 0.8, 0.5 * k, 0.16); }
+  /** an arm or leg through the air */
+  public playSwing(heavy = false) { this.puff('bandpass', heavy ? 420 : 700, heavy ? 900 : 1500, 1.6, 0.13, heavy ? 0.22 : 0.15); }
+  public playPunch(k: number) { this.tone(160, 52, 0.4 * k, 0.1); this.puff('lowpass', 1900, 260, 1, 0.75 * k, 0.085); this.puff('bandpass', 2600, 1500, 1.2, 0.16 * k, 0.04); }
+  public playBlock() { this.puff('lowpass', 800, 220, 1, 0.4, 0.07); }
+  public playCuffs() { for (const d of [0, 0.07, 0.15, 0.42, 0.5]) this.puff('bandpass', 4200, 3600, 14, 0.5, 0.045, d); }
+  public playShell() { this.tone(3900, 3500, 0.03, 0.06); this.tone(4700, 4300, 0.02, 0.05, 0.1); }
 
   public playFootstep(surface: 'asphalt' | 'sand' | 'water') {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;

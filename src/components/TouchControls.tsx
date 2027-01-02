@@ -93,7 +93,7 @@ export const TouchControls = memo(function TouchControls({ mode, armed, crouchin
         <>
           <Pad name={armed ? 'Fire' : 'Hit'} size={1.5} right={0} bottom={0.3} tone="red" onHold={hold('attack')} onDrag={onLook} icon={<Target />} />
           <Pad name="Jump" size={1.1} right={1.75} bottom={0} onHold={hold('jump_drift')} icon={<ChevronsUp />} />
-          {armed && <Pad name="Aim" size={1.1} right={1.65} bottom={1.25} on={aiming} onHold={hold('aim')} onDrag={onLook} icon={<Crosshair />} />}
+          <Pad name={armed ? 'Aim' : 'Block'} size={1.1} right={1.65} bottom={1.25} on={aiming} onHold={hold('aim')} onDrag={onLook} icon={armed ? <Crosshair /> : <ShieldHalf />} />
           <Pad name="Roll" size={0.95} right={3.0} bottom={0} onHold={tap(() => onAction('roll'))} icon={<RotateCcw />} />
           <Pad name="Sneak" size={0.95} right={2.9} bottom={1.1} on={crouching} onHold={tap(() => onAction('crouch'))} icon={<Footprints />} />
           {cover !== 'none' && <Pad name={cover === 'in' ? 'Leave' : 'Cover'} size={1.1} right={1.5} bottom={2.5} tone="blue" on={cover === 'in'} onHold={tap(() => onAction('cover'))} icon={<ShieldHalf />} />}

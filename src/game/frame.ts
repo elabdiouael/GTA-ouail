@@ -26,9 +26,9 @@ export function ownDepth(o: THREE.Mesh) {
 /** The matrix of a part that never moves inside its parent is worked out once. */
 export function freeze(o: THREE.Object3D) { o.traverse((c) => { c.updateMatrix(); c.matrixAutoUpdate = false; }); }
 
-const planes = new THREE.Frustum(), m = new THREE.Matrix4();
+const m = new THREE.Matrix4();
 export class View {
-  private f = planes;
+  private f = new THREE.Frustum();
   aim(camera: THREE.Camera) { camera.updateMatrixWorld(); this.f.setFromProjectionMatrix(m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)); }
   sees(x: number, y: number, z: number, r: number) { for (const p of this.f.planes) if (p.normal.x * x + p.normal.y * y + p.normal.z * z + p.constant < -r) return false; return true; }
 }

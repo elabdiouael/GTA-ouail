@@ -455,7 +455,7 @@ export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures
         const m = o as THREE.Mesh; if (!m.isMesh || Array.isArray(m.material)) return;
         if (!on) { if (m.userData.outside) { m.material = m.userData.outside; delete m.userData.outside; m.onBeforeRender = () => {}; } if (m.userData.away) { m.visible = true; delete m.userData.away; } return; }
         if (brand === 'ferrari' && m.visible && /^(trim|plastic|metal|leather|interior|carpet|carbon|steering|chrome|yellow|blue)/.test(m.name || m.parent!.name)) { m.visible = false; m.userData.away = true; return; }
-        const to = m.material === kit.glass || m.material.name === 'Glass_Gray' ? k.glass : m.material === kit.solid ? k.solid : m.material === paintMat ? k.paint(paintMat) : null; if (to) { m.userData.outside = m.material; m.material = to; m.onBeforeRender = () => { k.inv.value.copy(bodyGroup.matrixWorld).invert(); }; }   // where the car is in this very frame
+        const to = m.material === kit.glass || m.material.name === 'Glass_Gray' || m.name === 'glass' ? k.glass : m.material === kit.solid ? k.solid : m.material === paintMat ? k.paint(paintMat) : null; if (to) { m.userData.outside = m.material; m.material = to; m.onBeforeRender = () => { k.inv.value.copy(bodyGroup.matrixWorld).invert(); }; }   // where the car is in this very frame
       });
       if (on) windscreenEdge(bodyGroup, k.glass, spec.seat[2], k.edge.value);
       k.cab.value.set(spec.halfW, spec.seat[1], spec.seat[2], spec.kind === 'hypercar' ? 0.72 : 0.56); k.tall.value = spec.kind === 'bus' || spec.kind === 'truck' || spec.kind === 'van' ? 1 : 0;

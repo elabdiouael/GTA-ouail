@@ -5,7 +5,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { VehicleSpec } from './vehicleModels';
 
 /** steering wheel in metres from the seat, for the hands: centre, rim radius, how far its top leans ahead, turns per steering angle */
-export const WHEEL = { y: 0.315, z: 0.445, r: 0.182, tilt: 0.42, ratio: 1.9 };
+export const WHEEL = { y: 0.315, z: 0.445, r: 0.182, tilt: 0.42, ratio: 4.3 };
 /** handlebars of the two- and three-wheelers: how high and how far ahead of the seat the grips are (m) */
 export const BARS: Partial<Record<string, readonly [number, number]>> = { scooter: [0.4, 0.58], triporteur: [0.36, 0.74],
   h160_heli: [0.2, 0.5], police_heli: [0.2, 0.5] };   // cyclic and collective
@@ -40,6 +40,8 @@ export class Cockpit {
   ready = false;
   private dash: THREE.Object3D | null = null; private driver: THREE.Object3D | null = null; private wheel: THREE.Object3D | null = null; private needles: THREE.Object3D[] = [];
   private readonly dials = canvas(1024, 384); private readonly mid = canvas(512, 284); private dialTex: THREE.CanvasTexture | null = null; private midTex: THREE.CanvasTexture | null = null;
+  /** what the mirror shows: a small picture taken from the back of the car */
+  readonly mirrorCam = new THREE.PerspectiveCamera(15, 3.9, 0.3, 150); private mirrorRt: THREE.WebGLRenderTarget | null = null; private glass: THREE.Mesh | null = null;
   private floor: THREE.Mesh | null = null; private canopy: THREE.Group | null = null;
   private top = 0; private rpm = 0.1; private clock = 0; private last = ''; private loading: Promise<void> | null = null; private readonly owned: { dispose(): void }[] = [];
   private readonly axis = new THREE.Vector3(0, Math.sin(WHEEL.tilt), -Math.cos(WHEEL.tilt)); private readonly dial = new THREE.Vector3(0, Math.sin(0.3), -Math.cos(0.3));
@@ -52,6 +54,7 @@ export class Cockpit {
         q.envMapIntensity = q.name === 'mirror' ? 1 : 0.5; q.side = THREE.DoubleSide;
         if (q.name === 'soft' || q.name === 'leather' || q.name === 'hard') { q.normalMap = skin; q.normalScale.setScalar(q.name === 'soft' ? 0.55 : 0.35); }
         if (q.name === 'gauge' || q.name === 'screen') { const t = tex(q.name === 'gauge' ? this.dials : this.mid); if (q.name === 'gauge') this.dialTex = t; else this.midTex = t; q.map = t; q.emissiveMap = t; q.emissive.setScalar(1); q.emissiveIntensity = 0.55; this.owned.push(t); }
+        if (q.name === 'mirror') this.glass = m;
         if (q.name === 'needle') { q.emissive.set(0xff2a10); q.emissiveIntensity = 0.5; }
       });
       const find = (n: string) => scene.getObjectByName(n)!; this.dash = find('dash'); this.driver = find('driver'); this.wheel = find('wheel'); this.needles = [find('needle_l'), find('needle_r')]; this.root.add(scene);
@@ -76,6 +79,20 @@ export class Cockpit {
       if (top !== this.top) { this.top = top; drawDials(this.dials.getContext('2d')!, top); if (this.dialTex) this.dialTex.needsUpdate = true; }
       this.last = ''; this.ready = true;
     }).catch((e) => console.warn('cockpit failed', e));
+  }
+  /** Aims the mirror's camera; returns false when there is nothing to show. */
+  aimMirror(x: number, y: number, z: number, heading: number, halfL: number) {
+    if (!this.ready || !this.glass || this.canopy?.visible) return false;
+    const c = this.mirrorCam, sh = Math.sin(heading), ch = Math.cos(heading), b = halfL * 0.8; c.position.set(x - sh * b, y + 1.35, z - ch * b); c.lookAt(x - sh * (b + 20), y + 0.35, z - ch * (b + 20)); c.updateMatrixWorld(); return true;
+  }
+  reflect(r: THREE.WebGLRenderer, scene: THREE.Scene) {
+    if (!this.mirrorRt) {
+      this.mirrorRt = new THREE.WebGLRenderTarget(384, 98, { type: THREE.HalfFloatType, samples: 0 }); this.owned.push(this.mirrorRt);
+      const g = this.glass!.geometry, p = g.attributes.position, uv = new Float32Array(p.count * 2); g.computeBoundingBox(); const b = g.boundingBox!;
+      for (let i = 0; i < p.count; i++) { uv[i * 2] = (p.getX(i) - b.min.x) / (b.max.x - b.min.x); uv[i * 2 + 1] = (p.getY(i) - b.min.y) / (b.max.y - b.min.y); }
+      g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); const m = new THREE.MeshBasicMaterial({ map: this.mirrorRt.texture, color: 0xd9dde2, side: THREE.DoubleSide, name: 'reflection' }); this.owned.push(m); this.glass!.material = m;
+    }
+    const was = r.getRenderTarget(); r.setRenderTarget(this.mirrorRt); r.render(scene, this.mirrorCam); r.setRenderTarget(was);
   }
   unmount() { this.root.removeFromParent(); this.ready = false; }
   update(dt: number, s: { speed: number; steer: number; rpm: number; station: string; time: string; radar: HTMLCanvasElement | null }) {

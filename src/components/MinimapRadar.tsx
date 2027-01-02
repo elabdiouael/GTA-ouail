@@ -251,7 +251,7 @@ export function MinimapRadar({ hud, onOpenMap, compact = false }: MinimapRadarPr
         aria-label="Open the GPS map, mechanic delivery and fast travel"
         className="relative overflow-hidden border-2 border-[#0b0e14] bg-[#0e283b] shadow-[0_6px_22px_rgba(0,0,0,0.65)] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
       >
-        <canvas ref={canvasRef} width={236} height={140} className={`block w-full ${compact ? 'h-[89px]' : 'h-[126px] sm:h-[140px]'}`} />
+        <canvas ref={canvasRef} data-radar="" width={236} height={140} className={`block w-full ${compact ? 'h-[89px]' : 'h-[126px] sm:h-[140px]'}`} />
         <span className="absolute top-1.5 left-2 text-[10px] font-semibold tracking-wider text-white/85 uppercase hud-text-stroke">
           N · GPS
         </span>

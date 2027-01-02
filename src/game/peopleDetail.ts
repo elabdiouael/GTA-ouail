@@ -12,7 +12,7 @@ export const HAND: Record<'relaxed' | 'open' | 'flat' | 'loose' | 'fist' | 'phon
   phone: { curl: [0.30, 0.42, 0.46, 0.48, 0.52], fan: 0.1 },
   pistol: { curl: [0.55, 0.36, 0.80, 0.84, 0.86], fan: 0 },
   support: { curl: [0.35, 0.62, 0.66, 0.68, 0.70], fan: 0 },
-  wheel: { curl: [0.55, 0.74, 0.76, 0.78, 0.80], fan: 0 },
+  wheel: { curl: [0.62, 0.88, 0.90, 0.92, 0.94], fan: 0 },
   hook: { curl: [0.45, 0.86, 0.88, 0.90, 0.90], fan: 0 },
   point: { curl: [0.55, 0.04, 0.72, 0.80, 0.84], fan: 0 },
 };

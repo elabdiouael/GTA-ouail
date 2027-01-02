@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { OujdaWorld, fetchBin } from './oujdaWorld';
 import { createCityDepthMaterial, createCityMaterial, loadCityTextures, setCityDetail } from './cityMaterial';
 import { LawnField } from './lawnField';
@@ -9,7 +10,7 @@ import type { Quality } from '../quality';
 
 const TILE = 264;
 
-interface Kind { parts: THREE.InstancedMesh[]; items: Map<number, Float32Array[]>; radius: number; max: number }
+interface Kind { parts: THREE.InstancedMesh[]; items: Map<number, Float32Array[]>; radius: number; max: number; from: number }
 
 export class OujdaCity {
   readonly group = new THREE.Group();
@@ -53,6 +54,7 @@ export class OujdaCity {
     city.buildProps(props.scene);
     if (q.lawn) { city.lawn = new LawnField(world, city.sun); city.group.add(city.lawn.mesh); }
     onProgress?.(1);
+    if (!lowEnd && q.tier !== 'mini') void city.addScans(loader, base).catch((e) => console.warn('street furniture skipped', e));
     detail?.then((b) => loader.parseAsync(b, '')).then((d) => { city.addTiles(d.scene, mat, true, cut, depth); city.readyDetail = true; city.lastX = 1e9; }).catch((e) => console.warn('Oujda detail tiles skipped', e));
     return city;
   }
@@ -92,8 +94,8 @@ export class OujdaCity {
     return t;
   }
 
-  /** Registers an instanced kind; every item is [x, y, z, yaw, scale, r, g, b]. */
-  addKind(meshes: { geometry: THREE.BufferGeometry; material: THREE.Material; shadow?: boolean; tint?: boolean }[], items: (number[] | Float32Array)[], radius: number, max: number, colour = false): number {
+  /** Registers an instanced kind; every item is [x, y, z, yaw, scale, r, g, b]. Closer than `from` it is left out: a finer one stands there. */
+  addKind(meshes: { geometry: THREE.BufferGeometry; material: THREE.Material; shadow?: boolean; tint?: boolean }[], items: (number[] | Float32Array)[], radius: number, max: number, colour = false, from = 0): number {
     const map = new Map<number, Float32Array[]>();
     for (const it of items) { const k = (Math.floor(it[0] / 64) + 512) * 1024 + Math.floor(it[2] / 64) + 512, l = map.get(k), v = it instanceof Float32Array ? it : new Float32Array(it); if (l) l.push(v); else map.set(k, [v]); }
     const parts = meshes.map(({ geometry, material, shadow, tint }) => {
@@ -104,12 +106,23 @@ export class OujdaCity {
       return im;
     });
     this.lastX = 1e9;
-    return this.kinds.push({ parts, items: map, radius, max }) - 1;
+    return this.kinds.push({ parts, items: map, radius, max, from }) - 1;
   }
 
   private buildProps(src: THREE.Object3D) {
     const f = this.world.file, H = (x: number, z: number) => this.world.heightAt(x, z);
     const solid = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.05 });
+    // paint that has stood in the street for years: uneven, dusty towards the ground, chipped in places
+    solid.onBeforeCompile = (sh) => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vOwn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOwn = position;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        varying vec3 vOwn; float h31(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+        float soft(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y), mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+        float big = soft(vOwn * vec3(3.0, 1.4, 3.0)), fine = soft(vOwn * 26.0), dust = smoothstep(0.9, 0.0, vOwn.y) * (0.35 + 0.65 * big), worn = smoothstep(0.66, 0.74, soft(vOwn * 11.0) * 0.6 + fine * 0.4);
+        diffuseColor.rgb *= 0.74 + 0.36 * big + 0.14 * (fine - 0.5); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.30, 0.25, 0.19), dust * 0.45); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.23, 0.15, 0.10), worn * 0.5);`)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = clamp(roughnessFactor - 0.25 * big + 0.2 * dust + 0.15 * worn, 0.3, 1.0);');
+    }; solid.customProgramCacheKey = () => 'oujda_solid_v2';
     const get = (name: string) => {
       const out: { geometry: THREE.BufferGeometry; material: THREE.Material; shadow?: boolean }[] = [];
       const root = src.getObjectByName(name);
@@ -125,14 +138,17 @@ export class OujdaCity {
         geometry.applyMatrix4(m.matrixWorld);
         let material: THREE.Material = solid;
         if (n === 'light') material = this.lightMat;
+        if (n === 'bark') { const own = m.material as THREE.MeshStandardMaterial; own.vertexColors = true; own.roughness = 0.95; own.metalness = 0; own.normalScale.setScalar(1.4); if (own.map) own.map.anisotropy = 4; material = own; }
         if (n === 'leaf') {
-          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.36, side: THREE.DoubleSide, roughness: 0.95, envMapIntensity: 0.55 });
+          if (!this.leafMat) { this.leafMat = new THREE.MeshStandardMaterial({ map: (m.material as THREE.MeshStandardMaterial).map, vertexColors: true, alphaTest: 0.33, side: THREE.DoubleSide, roughness: 0.95, envMapIntensity: 0.55 });
             if (this.leafMat.map) this.leafMat.map.anisotropy = 4;
             // branches between the camera and the player dissolve instead of filling the screen
             this.leafMat.onBeforeCompile = (sh) => {
               sh.fragmentShader = sh.fragmentShader.replace('#include <alphatest_fragment>', `#include <alphatest_fragment>
               float near = length(vViewPosition);
               if (near < 4.0 && fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715)))) > smoothstep(1.2, 4.0, near)) discard;`)
+                // both sides of a leaf card carry the normal of the crown
+                .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n#ifdef DOUBLE_SIDED\nnormal *= faceDirection;\n#endif')
                 // sun shining through the leaves
                 .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
               #if NUM_DIR_LIGHTS > 0
@@ -148,7 +164,13 @@ export class OujdaCity {
     };
     const rnd = (i: number) => { const v = Math.sin(i * 12.9898) * 43758.5453; return v - Math.floor(v); };
     const r = this.q.props, max = Math.round(r * 1.5);
-    ['ficus', 'palm', 'olive'].forEach((n, t) => this.addKind(get(n), f.trees.filter((q) => q[2] === t).map((q, i) => { const v = 0.85 + rnd(i) * 0.3; return [q[0], H(q[0], q[1]), q[1], rnd(i + 9) * 6.28, q[3], v, v, v * 0.95]; }), r, max, true));
+    // the finest trees stand where the player can walk up to them
+    const close = { high: 78, medium: 52, low: 28, mini: 0, software: 0 }[this.q.tier];
+    ['ficus', 'palm', 'olive'].forEach((n, t) => {
+      const items = f.trees.filter((q) => q[2] === t).map((q, i) => { const v = 0.85 + rnd(i) * 0.3; return [q[0], H(q[0], q[1]), q[1], rnd(i + 9) * 6.28, q[3], v, v, v * (n === 'olive' ? 1.1 : 0.95)]; });
+      if (close) this.addKind(get(`${n}_near`), items, close, 90, true);
+      this.addKind(get(n), items, r, max, true, close);
+    });
     const lamps = f.lamps.map(([x, z, h]) => [x, H(x, z), z, -h, 1]);
     for (let z = 300; z < 645; z += 24) for (const s of [1, -1]) lamps.push([s * 8.7, H(s * 8.7, z), z, s > 0 ? Math.PI : 0, 1]);
     this.addKind(get('lamp'), lamps, r * 0.8, r);
@@ -164,7 +186,7 @@ export class OujdaCity {
       const p = this.world.nearestPlace(x, z), souk = /Souk|Médina|Abdelwahab|Jeddah/.test(p.name) && Math.hypot(p.x - x, p.z - z) < 330, yaw = Math.atan2(-dx, -dz), it = [px, H(px, pz), pz, yaw, 1];
       if (souk && rnd(i) < 0.6) carts.push(it); else if (rnd(i + 3) < 0.10) bins.push(it); else if (rnd(i + 5) < 0.14) benches.push(it);
     });
-    this.benches = benches;
+    this.benches = benches; this.bush = get('bush');
     this.addKind(get('cart'), carts, 150, 60); this.addKind(get('bin'), bins, 140, 50); this.addKind(get('bench'), benches, 140, 60);
     // signal heads: one per approach
     const p = { x: 0, z: 0, dx: 0, dz: 0 };
@@ -179,6 +201,42 @@ export class OujdaCity {
     this.bulbs = new THREE.InstancedMesh(new THREE.SphereGeometry(0.1, 8, 6), new THREE.MeshBasicMaterial({ toneMapped: false }), Math.max(1, this.heads.length));
     this.bulbs.frustumCulled = false; this.bulbs.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.heads.length * 3), 3);
     this.group.add(this.bulbs);
+  }
+
+  private bush: { geometry: THREE.BufferGeometry; material: THREE.Material; shadow?: boolean }[] = [];
+  /** Scanned things along the walls and kerbs: café tables, electricity cabinets, dustbins, crates. Arrives after the city itself. */
+  async addScans(loader: GLTFLoader, base: string) {
+    const { scene } = await loader.loadAsync(base + 'scans.glb'); scene.updateMatrixWorld(true);
+    const take = (name: string, pick = /./, drop = /^$/) => {
+      const by = new Map<THREE.Material, THREE.BufferGeometry[]>();
+      scene.getObjectByName(name)!.traverse((o) => {
+        const m = o as THREE.Mesh, label = `${m.name} ${m.parent?.name}`; if (!m.isMesh || !pick.test(label) || drop.test(label)) return;
+        const g = new THREE.BufferGeometry(); for (const [k, n] of [['position', 3], ['normal', 3], ['uv', 2]] as const) { const a = m.geometry.getAttribute(k), v = new Float32Array(a.count * n); for (let i = 0; i < a.count; i++) for (let c = 0; c < n; c++) v[i * n + c] = a.getComponent(i, c); g.setAttribute(k, new THREE.BufferAttribute(v, n)); }
+        g.setIndex(Array.from(m.geometry.index!.array)); g.applyMatrix4(m.matrixWorld); const mat = m.material as THREE.MeshStandardMaterial, t = mat.map?.matrix; if (t && mat.map!.matrixAutoUpdate) mat.map!.updateMatrix(); by.set(mat, [...(by.get(mat) ?? []), g]);
+      });
+      const out = [...by].map(([material, l]) => ({ geometry: mergeGeometries(l)!, material })), box = new THREE.Box3(); for (const q of out) { q.geometry.computeBoundingBox(); box.union(q.geometry.boundingBox!); }
+      const c = box.getCenter(new THREE.Vector3()); for (const q of out) { q.geometry.translate(-c.x, -box.min.y, -c.z); q.geometry.computeBoundingSphere(); } return out;
+    };
+    const f = this.world.file, w = this.world, rnd = (i: number) => { const v = Math.sin(i * 78.233) * 43758.5453; return v - Math.floor(v); };
+    const S: Record<'cafe' | 'board' | 'plant' | 'box1' | 'box2' | 'can' | 'bag' | 'crate' | 'hydrant', number[][]> = { cafe: [], board: [], plant: [], box1: [], box2: [], can: [], bag: [], crate: [], hydrant: [] };
+    f.lamps.forEach(([x, z], i) => {
+      const e = w.graph.nearest(x, z, 20); if (!e) return; const dx = (x - e.x) / (e.dist || 1), dz = (z - e.z) / (e.dist || 1), yaw = Math.atan2(-dx, -dz);
+      /** `along` the street from the lamp, `deep` metres in front of the wall; yaw turns the front (z) to the street */
+      const put = (l: number[][], along: number, deep: number, turn = 0, lift = 0) => {
+        const ax = x + dz * along, az = z - dx * along; let s = 0.3; while (s < 5 && !w.solids.heightAt(ax + dx * s, az + dz * s)) s += 0.2; if (s >= 5 || s < deep + 0.9) return false;
+        const px = ax + dx * (s - deep), pz = az + dz * (s - deep); if (w.surfaceAt(px, pz) !== 'pavement') return false; l.push([px, w.heightAt(px, pz) + lift, pz, yaw + turn, 1]); return true;
+      };
+      const k = rnd(i), souk = /Souk|Médina|Abdelwahab|Jeddah/.test(w.nearestPlace(x, z).name);
+      if (k < 0.16) { let n = 0; for (const a of [-7.5, -10, -12.5]) if (put(S.cafe, a, 0.75, Math.PI / 2)) n++; if (n) { put(S.board, -5.6, 0.9, 0.3); for (const a of [-6.2, -14]) put(S.plant, a, 0.45); } }
+      else if (k < 0.22) put(S.box1, -4, 0.3); else if (k < 0.28) put(S.box2, -5, 0.3);
+      else if (k < 0.36) { if (put(S.can, 4, 0.42, rnd(i + 2) * 0.6)) for (let j = 0; j < 1 + rnd(i + 4) * 3; j++) put(S.bag, 5 + j * 0.55, 0.4 + rnd(i + j) * 0.3, j * 2.1); }
+      else if (k < 0.44) for (let j = 0; j < 2; j++) put(S.plant, -6 - j * 1.3, 0.4);
+      else if (souk || k > 0.95) for (let j = 0; j < 3; j++) { const at = -5 - j * 0.62; for (let u = 0; u <= rnd(i + j * 7) * 3; u++) put(S.crate, at, 0.42, rnd(i + j + u * 5) * 0.16, u * 0.245); }
+      if (k > 0.5 && k < 0.53) { const hx = x + dz * 3 + dx * 0.25, hz = z - dx * 3 + dz * 0.25; if (w.surfaceAt(hx, hz) === 'pavement') S.hydrant.push([hx, w.heightAt(hx, hz), hz, yaw, 1]); }
+    });
+    const far = Math.min(120, this.q.props * 0.55), n = 64, small = far * 0.6;
+    this.addKind(take('outdoor_table_chair_set_01'), S.cafe, far, n); this.addKind(take('standing_chalkboard_01'), S.board, small, 24); this.addKind(take('planter_box_01'), S.plant, far, n); this.addKind(this.bush, S.plant, far, n);
+    this.addKind(take('utility_box_01'), S.box1, far, 24); this.addKind(take('utility_box_02'), S.box2, far, 24); this.addKind(take('metal_trash_can', /./, /rust/), S.can, far, 24); this.addKind(take('trashbag'), S.bag, small, 48); this.addKind(take('plastic_crate_02'), S.crate, small, 120); this.addKind(take('fire_hydrant', /./, /aged/), S.hydrant, small, 12);
   }
 
   /** A weaker class while playing: draws less far; textures stay as they were loaded. */
@@ -214,7 +272,7 @@ export class OujdaCity {
   private fill(k: Kind, x: number, z: number) {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), P = new THREE.Vector3(), S = new THREE.Vector3(), c = new THREE.Color();
     const found: { d: number; it: Float32Array }[] = [], n = Math.ceil(k.radius / 64), ci = Math.floor(x / 64), cj = Math.floor(z / 64);
-    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) for (const it of k.items.get((ci + i + 512) * 1024 + cj + j + 512) ?? []) { const d = (it[0] - x) ** 2 + (it[2] - z) ** 2; if (it[4] > 0 && d < k.radius * k.radius) found.push({ d, it }); }
+    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) for (const it of k.items.get((ci + i + 512) * 1024 + cj + j + 512) ?? []) { const d = (it[0] - x) ** 2 + (it[2] - z) ** 2; if (it[4] > 0 && d < k.radius * k.radius && d >= k.from * k.from) found.push({ d, it }); }
     if (found.length > k.max) { found.sort((a, b) => a.d - b.d); found.length = k.max; }
     found.forEach(({ it }, i) => {
       m.compose(P.set(it[0], it[1], it[2]), q.setFromAxisAngle(up, it[3]), S.setScalar(it[4]));

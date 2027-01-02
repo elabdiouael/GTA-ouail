@@ -92,6 +92,8 @@ export interface PlayerLocomotionInput {
   walking: boolean;
   crouching: boolean;
   aiming: boolean;
+  /** the body always faces where the eyes look: sideways and backwards steps instead of turning round */
+  strafe?: boolean;
   inWater: boolean;
   grounded: boolean;
   rollTimer: number;
@@ -122,7 +124,7 @@ export interface PlayerLocomotionOutput {
  */
 export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomotionOutput {
   const { dt } = input;
-  const prevSpeed = Math.hypot(input.vx, input.vz);
+  const prevSpeed = Math.hypot(input.vx, input.vz), facing = input.aiming || !!input.strafe;
 
   let targetSpeed = 0;
   let dirX = input.moveX;
@@ -148,14 +150,18 @@ export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomo
     else if (input.aiming) targetSpeed = input.sprinting ? 5.2 : 3.45;
     else if (input.sprinting) targetSpeed = 10.2;
     else if (input.walking) targetSpeed = 2.65;
-    else targetSpeed = 6.0;
+    else targetSpeed = input.strafe ? 3.4 : 6.0;
+    if (input.strafe && !input.aiming && !input.crouching && !input.inWater) { // nobody runs backwards or sideways as fast as ahead
+      const ahead = dirX * Math.sin(input.camYaw) + dirZ * Math.cos(input.camYaw);
+      if (input.sprinting) targetSpeed = 3.6 + 4.2 * Math.max(0, Math.min(1, (ahead - 0.2) / 0.5)); else if (ahead < -0.3) targetSpeed *= 0.8;
+    }
   }
 
   // Detect sharp 180-degree sprint reversal pivot
   let pivoting = false;
   if (
     input.grounded &&
-    !input.aiming &&
+    !facing &&
     input.moveMag > 0.2 &&
     prevSpeed > 5.2 &&
     input.rollTimer <= 0 &&
@@ -186,7 +192,7 @@ export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomo
 
   // Compute heading & angular turn rate
   let desiredHeading = input.heading;
-  if (input.aiming && input.rollTimer <= 0 && input.slideTimer <= 0 && input.vaultTimer <= 0) {
+  if (facing && input.rollTimer <= 0 && input.slideTimer <= 0 && input.vaultTimer <= 0) {
     desiredHeading = input.camYaw;
   } else if (input.moveMag > 0.05 && input.rollTimer <= 0 && input.slideTimer <= 0 && input.vaultTimer <= 0) {
     desiredHeading = Math.atan2(dirX, dirZ);
@@ -196,7 +202,7 @@ export function stepPlayerLocomotion(input: PlayerLocomotionInput): PlayerLocomo
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;
 
-  const turnSpeedK = input.aiming ? 22 : pivoting ? 18 : 14.5;
+  const turnSpeedK = input.strafe ? 26 : input.aiming ? 22 : pivoting ? 18 : 14.5;
   const rotStep = diff * (1 - Math.exp(-turnSpeedK * dt));
   const heading = input.heading + rotStep;
   const turnRate = rotStep / Math.max(dt, 0.001);

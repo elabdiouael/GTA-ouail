@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { SkyUniforms } from './environment';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { STUNT_RAMPS, WATER_LEVEL, WorldLayout, groundHeightAt } from './worldData';
@@ -21,14 +22,7 @@ export interface BuiltWorld {
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   skyMesh: THREE.Mesh;
-  skyUniforms: {
-    topColor: { value: THREE.Color };
-    midColor: { value: THREE.Color };
-    horizonColor: { value: THREE.Color };
-    bottomColor: { value: THREE.Color };
-    sunDir: { value: THREE.Vector3 };
-    sunColor: { value: THREE.Color };
-  };
+  skyUniforms: SkyUniforms;
   applyTimeOfDay: (tod: TimeOfDay, scene: THREE.Scene) => void;
   applyGraphicsSettings: (settings: GraphicsSettings) => void;
   updateWater: (elapsed: number) => void;
@@ -110,6 +104,7 @@ export function buildOpenWorld(
     bottomColor: { value: new THREE.Color(0xd99b66) },
     sunDir: { value: new THREE.Vector3(0.55, 0.34, -0.76).normalize() },
     sunColor: { value: new THREE.Color(0xfff1cc) },
+    uPhoto: { value: null as THREE.Texture | null }, uHas: { value: 0 }, uTurn: { value: 0 }, uHaze: { value: new THREE.Color() }, uExposure: { value: 1 }, uDisc: { value: 0 },
   };
   const skyMat = new THREE.ShaderMaterial({
     uniforms: skyUniforms,
@@ -127,8 +122,14 @@ export function buildOpenWorld(
       uniform vec3 horizonColor;
       uniform vec3 bottomColor;
       uniform vec3 sunDir;
-      uniform vec3 sunColor;
+      uniform vec3 sunColor, uHaze; uniform sampler2D uPhoto; uniform float uHas, uTurn, uExposure, uDisc;
       varying vec3 vLocalDir;
+      // the photograph is already developed: undo the tone curve that follows, so it ends up on screen as it was taken
+      vec3 undevelop(vec3 c) {
+        vec3 y = mat3(0.643038, 0.059269, 0.005962, 0.311187, 0.931436, 0.063929, 0.045775, 0.009295, 0.930118) * min(c, 0.965);
+        vec3 a = 1.0 - 0.983729 * y, b = 0.0245786 - 0.4329510 * y, k = -(0.000090537 + 0.238081 * y), v = (-b + sqrt(max(b * b - 4.0 * a * k, 0.0))) / (2.0 * a);
+        return max(mat3(1.764741, -0.147028, -0.036337, -0.675778, 1.160251, -0.162436, -0.088963, -0.013223, 1.198773) * v, 0.0) * 0.6 / uExposure;
+      }
 
       float skyHash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -157,6 +158,14 @@ export function buildOpenWorld(
       void main() {
         vec3 dir = normalize(vLocalDir);
         float h = dir.y;
+        if (uHas > 0.5) {
+          vec2 at = vec2(fract(uTurn - atan(dir.x, dir.z) / 6.2831853), clamp(asin(clamp(h, -1.0, 1.0)) / 1.5707963, 0.004, 0.998));
+          vec3 sky = mix(uHaze, undevelop(texture2D(uPhoto, at).rgb), smoothstep(-0.01, 0.13, h)); float d = max(dot(dir, sunDir), 0.0);
+          gl_FragColor = vec4(sky + sunColor * uDisc * (smoothstep(0.99985, 0.99995, d) * 14.0 + pow(d, 900.0) * 1.5), 1.0);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          return;
+        }
         vec3 col;
         if (h >= 0.0) {
           vec3 lower = mix(horizonColor, midColor, smoothstep(0.0, 0.24, h));
@@ -1818,15 +1827,15 @@ export function buildOpenWorld(
       skyUniforms.midColor.value.setHex(0x4b87c4);
       skyUniforms.horizonColor.value.setHex(0xf6bd85);
       skyUniforms.bottomColor.value.setHex(0xd49c72);
-      skyUniforms.sunDir.value.set(0.42, 0.25, -0.87).normalize();
+      skyUniforms.sunDir.value.set(160, 134, -180).normalize();
       skyUniforms.sunColor.value.setHex(0xfff0c4);
       targetScene.fog = new THREE.FogExp2(0xecc29c, 0.00105);
-      sunLight.color.setHex(0xffd8a8);
-      sunLight.intensity = 3.3;
-      sunLight.position.set(160, 105, -180);
+      sunLight.color.setHex(0xffe3c0);
+      sunLight.intensity = 4.6;
+      sunLight.position.set(160, 134, -180);
       hemiLight.color.setHex(0xa8d4ff);
       hemiLight.groundColor.setHex(0x755e4c);
-      hemiLight.intensity = 0.18;
+      hemiLight.intensity = 0.1;
       interiorUniforms.uNightGlow.value = 0.72;
       interiorUniforms.uSkyTint.value.setHex(0xffd9b0);
       sunBeamMat.uniforms.uColor.value.setHex(0xffd28a);
@@ -1837,15 +1846,15 @@ export function buildOpenWorld(
       skyUniforms.midColor.value.setHex(0x5ea8e8);
       skyUniforms.horizonColor.value.setHex(0xbde2fa);
       skyUniforms.bottomColor.value.setHex(0x8ec1e6);
-      skyUniforms.sunDir.value.set(0.25, 0.85, -0.45).normalize();
+      skyUniforms.sunDir.value.set(150, 245, -169).normalize();
       skyUniforms.sunColor.value.setHex(0xffffff);
       targetScene.fog = new THREE.FogExp2(0xb6dcf5, 0.0008);
       sunLight.color.setHex(0xfff8eb);
-      sunLight.intensity = 3.1;
-      sunLight.position.set(80, 220, -90);
+      sunLight.intensity = 3.5;
+      sunLight.position.set(150, 245, -169);
       hemiLight.color.setHex(0xc4e6ff);
       hemiLight.groundColor.setHex(0x73706a);
-      hemiLight.intensity = 0.2;
+      hemiLight.intensity = 0.1;
       interiorUniforms.uNightGlow.value = 0.35;
       interiorUniforms.uSkyTint.value.setHex(0xbbe0ff);
       sunBeamMat.uniforms.uColor.value.setHex(0xffffff);
@@ -1856,11 +1865,11 @@ export function buildOpenWorld(
       skyUniforms.midColor.value.setHex(0x7a6a86);
       skyUniforms.horizonColor.value.setHex(0xf3a271);
       skyUniforms.bottomColor.value.setHex(0xb07a62);
-      skyUniforms.sunDir.value.set(-0.35, 0.14, -0.92).normalize();
+      skyUniforms.sunDir.value.set(-160, 26, -190).normalize();
       skyUniforms.sunColor.value.setHex(0xffb580);
       targetScene.fog = new THREE.FogExp2(0xd9a07e, 0.0011);
-      sunLight.color.setHex(0xffa468);
-      sunLight.intensity = 2.5;
+      sunLight.color.setHex(0xffc493);
+      sunLight.intensity = 2.7;
       sunLight.position.set(-160, 58, -190);
       hemiLight.color.setHex(0xb4a8d0);
       hemiLight.groundColor.setHex(0x4a3240);
@@ -1875,12 +1884,12 @@ export function buildOpenWorld(
       skyUniforms.midColor.value.setHex(0x0d1b36);
       skyUniforms.horizonColor.value.setHex(0x1a3154);
       skyUniforms.bottomColor.value.setHex(0x091121);
-      skyUniforms.sunDir.value.set(-0.4, 0.45, -0.78).normalize();
+      skyUniforms.sunDir.value.set(-140, 69, -163).normalize();
       skyUniforms.sunColor.value.setHex(0xb8d4ff);
       targetScene.fog = new THREE.FogExp2(0x12223d, 0.00145);
       sunLight.color.setHex(0x88b2f2);
       sunLight.intensity = 0.55;
-      sunLight.position.set(-120, 150, -140);
+      sunLight.position.set(-140, 90, -163);
       hemiLight.color.setHex(0x8f8a92);
       hemiLight.groundColor.setHex(0x6a5138);
       hemiLight.intensity = 0.8;

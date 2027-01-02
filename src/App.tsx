@@ -52,7 +52,7 @@ const INITIAL_HUD: HudSnapshot = {
   bannerTone: 'gold',
   muted: false,
   radioStation: 'Radio Off',
-  cameraMode: 'chase',
+  cameraMode: 'eyes',
   reloading: false,
   aiming: false,
   aimHeld: false,

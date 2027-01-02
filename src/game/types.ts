@@ -247,7 +247,8 @@ export interface HudSnapshot {
   bannerTone: 'gold' | 'red' | 'cyan';
   muted: boolean;
   radioStation: string;
-  cameraMode: 'chase' | 'cinematic' | 'hood';
+  /** 'eyes': through the eyes of the player */
+  cameraMode: 'eyes' | 'chase' | 'cinematic';
   mouseAimLocked: boolean;
   mouseSensitivity: number;
   aimTargetZone: 'none' | 'body' | 'head';

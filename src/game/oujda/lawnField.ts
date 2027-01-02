@@ -57,10 +57,10 @@ export class LawnField {
         let q = Math.sin(i * 269.5 + j * 183.3) * 43758.5453; q -= Math.floor(q);
         const px = (i + h * 0.9) * CELL, pz = (j + q * 0.9) * CELL;
         if (!this.world.isLawn(px, pz)) continue;
-        const a = q * 6.283, sc = 1 + (1 - keep) * 1.2, hh = 0.055 + 0.03 * h, c = Math.cos(a) * sc, sn = Math.sin(a) * sc, o = k * 16;
+        const a = q * 6.283, sc = 1 + (1 - keep) * 1.2, hh = 0.05 + 0.05 * h * h + (q > 0.95 ? 0.05 : 0), c = Math.cos(a) * sc, sn = Math.sin(a) * sc, o = k * 16;
         mat[o] = c; mat[o + 1] = 0; mat[o + 2] = -sn; mat[o + 3] = 0; mat[o + 4] = 0; mat[o + 5] = hh; mat[o + 6] = 0; mat[o + 7] = 0; mat[o + 8] = sn; mat[o + 9] = 0; mat[o + 10] = c; mat[o + 11] = 0;
         mat[o + 12] = px; mat[o + 13] = 0.125; mat[o + 14] = pz; mat[o + 15] = 1;
-        const v = 0.8 + 0.4 * h; col[k * 3] = 0.10 * v + 0.05 * q; col[k * 3 + 1] = 0.21 * v; col[k * 3 + 2] = 0.035 * v; k++;
+        const v = 0.75 + 0.5 * h, dry = q > 0.86 ? 1 : 0.25 * q; col[k * 3] = (0.105 + 0.16 * dry) * v; col[k * 3 + 1] = (0.165 + 0.05 * dry) * v; col[k * 3 + 2] = (0.042 + 0.05 * dry) * v; k++;
       }
     }
     this.mesh.count = k; this.mesh.instanceMatrix.needsUpdate = true; this.mesh.instanceColor!.needsUpdate = true;

@@ -1,5 +1,5 @@
 import { ReactNode, useState } from 'react';
-import { Crosshair, Gamepad2, Maximize, Minimize, Pause, Phone, Sliders, Sun, Volume2, VolumeX } from 'lucide-react';
+import { Crosshair, Eye, Gamepad2, Maximize, Minimize, Pause, Phone, Sliders, Sun, Volume2, VolumeX } from 'lucide-react';
 import { GraphicsSettings, HudSnapshot, WeaponId } from '../game/types';
 import { MinimapRadar } from './MinimapRadar';
 import { GraphicsDrawer } from './GraphicsDrawer';
@@ -44,11 +44,11 @@ function AimCrosshair({ hud }: { hud: HudSnapshot }) {
   if (hud.inVehicle || hud.weapon === 'unarmed') return null;
   const hit = hud.hitFeedback, on = hud.aimTargetZone;
   const color = on === 'head' ? '#ef4444' : on === 'body' ? '#f97316' : '#ffffff';
-  const show = hud.aiming || on !== 'none';
+  const show = hud.aiming || on !== 'none', sights = hud.aiming && hud.cameraMode === 'eyes';   // looking through the gun's own sights
   return (
     <div data-testid="aim-crosshair" className="fixed left-1/2 top-1/2 pointer-events-none">
       {/* the engine writes the real spread into --s every frame */}
-      <div id="reticle" className="reticle" data-full={show ? '1' : ''} data-ring={hud.weapon === 'shotgun' ? '1' : ''} style={{ color }}>
+      <div id="reticle" className={`reticle ${sights ? 'opacity-0' : ''}`} data-full={show ? '1' : ''} data-ring={hud.weapon === 'shotgun' ? '1' : ''} style={{ color }}>
         <i /><b /><b /><b /><b />
       </div>
       {hit && (
@@ -171,6 +171,7 @@ function PhoneHud({ hud, graphicsOpen, onToggleGraphics, onUpdateGraphics, onPau
         <div className="flex flex-col items-end gap-1 shrink-0">
           <div className="pointer-events-auto flex gap-1.5">
             {onHidePad && <TopButton label="Hide on-screen controls" onPress={onHidePad}><Gamepad2 className="w-5 h-5 text-emerald-400" /></TopButton>}
+            {!hud.inVehicle && <TopButton label={hud.cameraMode === 'eyes' ? 'Look from behind' : 'Look through the eyes'} onPress={onCycleCamera}><Eye className={`w-5 h-5 ${hud.cameraMode === 'eyes' ? 'text-amber-400' : ''}`} /></TopButton>}
             <TopButton label={hud.muted ? 'Sound on' : 'Sound off'} onPress={onToggleMute}>{hud.muted ? <VolumeX className="w-5 h-5 text-red-400" /> : <Volume2 className="w-5 h-5" />}</TopButton>
             <TopButton label="Settings" onPress={onToggleGraphics}><Sliders className="w-5 h-5" /></TopButton>
             {canFullscreen() && <TopButton label={full ? 'Leave full screen' : 'Full screen'} onPress={toggleFullscreen}>{full ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}</TopButton>}

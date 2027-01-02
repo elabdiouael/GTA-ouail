@@ -3,7 +3,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { N8AOPass } from 'n8ao';
 import { createPuffMaterial } from './puffMaterial';
-import { disposeEnvironments, loadEnvironment } from './environment';
+import { disposeEnvironments, hangSky, loadEnvironment } from './environment';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -60,7 +60,8 @@ import { FRAME_GAP, View, freeze, loadFit, nextRatio, saveFit, updateVisibleMatr
 import { Cover, CoverWorld, Edge, Peek, coverPoint, findCover, peekFrom, slideCover } from './cover';
 import { Body, Cab, DURATION, IN, V3, doorStep, draggedOut, getIn, getOut, mirrored, openDoor, pullOut, turnTo, wayToDoor } from './carScene';
 import { BodyTarget, CarTarget, GUNS, Ray, hitCar, pickTarget, scatter, spreadOf, trace } from './combat';
-import { Activity, CoverStance, HumanoidMotionContext, HumanoidRig, createHumanoidRig, preloadPeople, setPeopleQuality } from './peopleRig';
+import { BARS, Cockpit } from './cockpit';
+import { Activity, CoverStance, Eyes, HumanoidMotionContext, HumanoidRig, createHumanoidRig, preloadPeople, setPeopleQuality } from './peopleRig';
 import { QUALITY, Quality, detectQuality } from './quality';
 import { VEHICLE_SPECS, VehicleRig, createVehicleRig, preloadVehicles, setHeadlightBeams, setVehicleQuality } from './vehicleModels';
 import { RoadGraph, Route } from './oujda/roadGraph';
@@ -237,6 +238,7 @@ const _scale = new THREE.Vector3();
 const _gp = { x: 0, z: 0, dx: 0, dz: 0 };
 const _gp2 = { x: 0, z: 0, dx: 0, dz: 0 };
 const NEUTRAL_POSE = computeHumanoidPose({ locomotion: 'idle', stridePhase: 0, speedNorm: 0, turnRate: 0, breathTime: 0, aiming: false, recoil: 0, meleeProgress: 0, rollProgress: 0, landCompression: 0, verticalVelocity: 0 });
+const _eye = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _eyeQ = new THREE.Quaternion(), _eyeQ2 = new THREE.Quaternion(), _eyeE = new THREE.Euler();
 const _look = { ...NEUTRAL_POSE };
 
 function lerpAngle(from: number, to: number, t: number): number {
@@ -272,7 +274,7 @@ export class Gta7GameEngine {
   private gameState: GameState = 'title';
   private timeOfDay: TimeOfDay = 'golden';
   private worldClockMinutes = 17 * 60 + 20;
-  private cameraMode: 'chase' | 'cinematic' | 'hood' = 'chase';
+  private cameraMode: 'eyes' | 'chase' | 'cinematic' = 'eyes';
   private graphics: GraphicsSettings = { ...REALISTIC_GRAPHICS_DEFAULTS };
   private envTexture: THREE.Texture | null = null;
   private composer: EffectComposer | null = null;
@@ -482,10 +484,10 @@ export class Gta7GameEngine {
     this.camera = new THREE.PerspectiveCamera(60, w / h, 0.3, 2400);
 
     this.textures = createProceduralTextures(this.renderer);
-    this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl || this.quality.tier === 'low' || this.quality.tier === 'mini');
+    this.world = buildOpenWorld(this.scene, this.layout, this.textures, this.isSoftwareGl || this.quality.tier === 'low' || this.quality.tier === 'mini'); this.hangSky();
     this.world.applyGraphicsSettings(this.graphics);
     applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.quality);
-    this.sunOffset.copy(this.world.sunLight.position);
+    this.sunOffset.copy(this.world.sunLight.position).setLength(240);
     this.scene.add(this.world.waterMesh, this.guide.mesh);
 
     if (this.quality.post) {
@@ -845,7 +847,7 @@ export class Gta7GameEngine {
   private seatDriver(v: VehicleEntity) {
     if (!v.driverRig) {
       v.driverRig = createHumanoidRig({}, this.textures.contactShadowMap, false);
-      v.driverRig.setSeatedPose(0); v.rig.driverSeat.add(v.driverRig.root);
+      v.driverRig.setSeatedPose(0, true, BARS[v.brand]); v.rig.driverSeat.add(v.driverRig.root);
     }
     v.hasDriver = true; v.occupantsInCar = 1;
   }
@@ -1082,7 +1084,7 @@ export class Gta7GameEngine {
     this.sinceLook = 0;
   }
 
-  private tilt(p: number) { return this.activeVehicle ? Math.max(-0.52, Math.min(0.72, p)) : Math.max(-0.95, Math.min(1.05, p)); }
+  private tilt(p: number) { if (this.cameraMode === 'eyes') return this.activeVehicle ? Math.max(-0.7, Math.min(0.95, p)) : Math.max(-1.3, Math.min(1.3, p)); return this.activeVehicle ? Math.max(-0.52, Math.min(0.72, p)) : Math.max(-0.95, Math.min(1.05, p)); }
 
   private readonly _people: (BodyTarget & { threat: boolean })[] = []; private readonly _cars: CarTarget[] = [];
   /** Everybody and every car as targets, in the order of `peds` and `vehicles`. */
@@ -1186,7 +1188,7 @@ export class Gta7GameEngine {
   public setTimeOfDay(tod: TimeOfDay) {
     this.timeOfDay = tod;
     this.world.applyTimeOfDay(tod, this.scene);
-    this.sunOffset.copy(this.world.sunLight.position);
+    this.sunOffset.copy(this.world.sunLight.position).setLength(240);
     this.city?.setNight(tod === 'night' ? 1 : tod === 'sunset' ? 0.55 : tod === 'golden' ? 0.12 : 0);
     setHeadlightBeams(tod === 'night' ? 1 : tod === 'sunset' ? 0.6 : 0);
     this.city?.sun.value.copy(this.sunOffset).normalize();
@@ -1195,7 +1197,7 @@ export class Gta7GameEngine {
     if (this.envTexture) this.envTexture.dispose();
     this.envTexture = nextEnv;
     this.scene.environment = nextEnv;
-    void this.applyPanorama(tod);
+    void this.applyPanorama(tod); this.hangSky();
     applySceneRealismPass(this.scene, this.renderer, this.world.sunLight, this.graphics, this.quality);
     syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
     if (this.city) this.scene.add(this.city.group);
@@ -1210,8 +1212,10 @@ export class Gta7GameEngine {
     if (env && this.timeOfDay === tod && !this.disposed) this.scene.environment = env;
   }
 
+  private hangSky() { const tod = this.timeOfDay; void hangSky(this.world.skyUniforms, this.scene, tod, this.graphics.exposure, this.touch, () => this.timeOfDay === tod && !this.disposed); }
+
   public updateGraphics(patch: Partial<GraphicsSettings>) {
-    this.graphics = { ...this.graphics, ...patch };
+    this.graphics = { ...this.graphics, ...patch }; if (patch.exposure) this.hangSky();
     this.world.applyGraphicsSettings(this.graphics);
     syncRealismGraphicsState(this.scene, this.renderer, this.graphics, this.bloomPass, this.bokehPass);
     for (const v of this.vehicles) {
@@ -1264,8 +1268,9 @@ export class Gta7GameEngine {
   }
 
   public cycleCamera() {
-    const order: Array<'chase' | 'cinematic' | 'hood'> = ['chase', 'cinematic', 'hood'];
+    const order = ['eyes', 'chase', 'cinematic'] as const;
     this.cameraMode = order[(order.indexOf(this.cameraMode) + 1) % order.length];
+    this.camPitch = this.tilt(this.camPitch); if (this.cameraMode !== 'eyes') { this.eyesOff(); this.snapGameplayCamera(); this.camPivot.set(this.px, this.py + 1.5, this.pz); }
     this.emitHud();
   }
 
@@ -1702,6 +1707,7 @@ export class Gta7GameEngine {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer -= dt;
       } else {
+        this.aimEyes(dt);
         for (let i = 0; i < steps && this.gameState === 'playing'; i++) { this.stepSimulation(dt / steps); this.justPressed.clear(); }
       }
       this.updateCamera(dt);
@@ -2135,7 +2141,7 @@ export class Gta7GameEngine {
     this.playerRig.root.position.set(0, 0, 0);
     this.playerRig.root.rotation.set(0, 0, 0);
     this.playerRig.root.visible = true;
-    this.playerRig.setSeatedPose(v.steerAngle);
+    this.playerRig.setSeatedPose(v.steerAngle, true, BARS[v.brand]);
   }
 
   private dismountPlayerRig() {
@@ -2396,11 +2402,12 @@ export class Gta7GameEngine {
       moveX,
       moveZ,
       moveMag,
-      camYaw: armed && aiming ? this.aimYaw : this.camYaw,
+      camYaw: armed && aiming && this.cameraMode !== 'eyes' ? this.aimYaw : this.camYaw,
       sprinting: wantSprint,
       walking,
       crouching: this.pCrouching,
       aiming,
+      strafe: this.cameraMode === 'eyes',
       inWater,
       grounded: this.pGrounded,
       rollTimer: this.pRollTimer,
@@ -3517,7 +3524,7 @@ export class Gta7GameEngine {
       if (v.stunTimer > 0) v.stunTimer = Math.max(0, v.stunTimer - dt);
 
       if (v === this.activeVehicle) {
-        this.playerRig.setSeatedPose(v.steerAngle);
+        this.playerRig.setSeatedPose(v.steerAngle, true, BARS[v.brand]);
         if (v.isPolice && v.rig.sirenRedMat && v.rig.sirenBlueMat) {
           const on = this.playerSirenActive || this.wanted.stars > 0;
           v.rig.sirenRedMat.emissiveIntensity = on && sirenFlash ? 3.0 : 0.25;
@@ -3587,7 +3594,7 @@ export class Gta7GameEngine {
         v.rig.sirenBlueMat.emissiveIntensity = activePursuit && !sirenFlash ? 3.2 : 0.25;
       }
       // people behind a windscreen move now and then, not sixty times a second
-      if (v.seen && far < this.quality.drivers && (far < 9 || (this.drawn + v.halfL * 97 | 0) % 6 === 0)) { v.driverRig?.setSeatedPose(v.steerAngle); v.passengerRig?.setSeatedPose(v.steerAngle, false); }
+      if (v.seen && far < this.quality.drivers && (far < 9 || (this.drawn + v.halfL * 97 | 0) % 6 === 0)) { v.driverRig?.setSeatedPose(v.steerAngle, true, BARS[v.brand]); v.passengerRig?.setSeatedPose(v.steerAngle, false); }
 
       const speedSq = v.vx * v.vx + v.vz * v.vz;
       if (v.stunTimer > 0 || (!v.isTraffic && !v.isPolice && (speedSq > 0.015 || Math.abs(v.angularVel) > 0.015))) {
@@ -4280,7 +4287,8 @@ export class Gta7GameEngine {
   }
 
   private updateCamera(dt: number) {
-    this.drawReticle(dt);
+    this.drawReticle(dt); this.lookInside(dt);
+    if (this.cameraMode === 'eyes') { this.updateEyes(dt); return; }
     if (!this.activeVehicle) { this.updateFootCamera(dt); return; }
     this.footTime = 0; this.aimK = 0;
     const inCar = Boolean(this.activeVehicle);
@@ -4305,9 +4313,6 @@ export class Gta7GameEngine {
     if (this.cameraMode === 'cinematic') {
       dist *= 1.45;
       heightOff *= 1.35;
-    } else if (this.cameraMode === 'hood' && inCar) {
-      dist = 0.2;
-      heightOff = isHeli ? 1.8 : 1.35;
     }
 
     const cosP = Math.cos(this.camPitch);
@@ -4325,12 +4330,12 @@ export class Gta7GameEngine {
     const groundUnderCam = groundHeightAt(desiredX, desiredZ);
     desiredY = Math.max(groundUnderCam + (inCar ? 0.9 : 0.4), desiredY);
 
-    const k = this.cameraMode === 'hood' && inCar ? 28 : this.mouseAimLocked ? 18 : 11;
+    const k = this.mouseAimLocked ? 18 : 11;
     const alpha = 1 - Math.exp(-k * dt);
     this.camPos.x += (desiredX - this.camPos.x) * alpha;
     this.camPos.y += (desiredY - this.camPos.y) * alpha;
     this.camPos.z += (desiredZ - this.camPos.z) * alpha;
-    if (!(this.cameraMode === 'hood' && inCar)) {
+    {
       // never look through a building: pull in front of the wall
       const free = clearFraction(tx, ty + 0.3, tz, this.camPos.x, this.camPos.y, this.camPos.z);
       if (free < 1) {
@@ -4339,7 +4344,7 @@ export class Gta7GameEngine {
       }
     }
 
-    const lookForward = this.cameraMode === 'hood' && inCar ? 18 : !inCar ? 12 : 2.5;
+    const lookForward = !inCar ? 12 : 2.5;
     const lookX = tx + Math.sin(this.camYaw) * lookForward;
     const lookZ = tz + Math.cos(this.camYaw) * lookForward;
     const pitchTilt = !inCar ? -Math.sin(this.camPitch) * 6.5 : 0;
@@ -4357,6 +4362,67 @@ export class Gta7GameEngine {
 
     this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
     this.camera.lookAt(this.camLook);
+  }
+
+  private readonly eyes: Eyes = { yaw: 0, pitch: 0, swingX: 0, swingY: 0 }; private eyeCar = 0; private eyeYaw = 0; private eyePitch = 0; private eyeRoll = 0;
+  private setNear(near: number) { if (this.camera.near !== near) { this.camera.near = near; this.camera.updateProjectionMatrix(); } }
+  private clock() { const m = Math.floor(this.worldClockMinutes); return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
+  private readonly cockpit = new Cockpit(); private insideCar: VehicleEntity | null = null; private radar: HTMLCanvasElement | null = null;
+  /** The driver's car shows its inside while it is seen from the driver's seat. */
+  private lookInside(dt: number) {
+    const seq = this.vehicleEntry, v = this.cameraMode === 'eyes' ? this.activeVehicle ?? (seq && seq.phase !== 'approach' ? seq.vehicle : null) : null;
+    if (v !== this.insideCar) {
+      this.insideCar?.rig.setInside(false); this.cockpit.unmount(); this.insideCar = v;
+      if (v && v.kind !== 'moto') this.cockpit.mount(v.rig.bodyGroup, VEHICLE_SPECS[v.brand]);
+    }
+    if (!v || !this.cockpit.ready) return;
+    const c = this.camera.position, side = Math.abs((c.x - v.x) * Math.cos(v.heading) - (c.z - v.z) * Math.sin(v.heading));
+    const inside = !!this.activeVehicle || side < (v.kind === 'helicopter' ? 1.05 : v.halfW) - 0.22; v.rig.setInside(inside); this.cockpit.root.visible = inside; if (this.radar && !this.radar.isConnected) this.radar = null; this.radar ??= document.querySelector<HTMLCanvasElement>('canvas[data-radar]');
+    this.cockpit.update(dt, { speed: v.speed, rpm: v.rpmRatio, steer: v.steerAngle, station: this.sound.getRadioStation(), time: this.clock(), radar: this.radar });
+  }
+  private eyesOff() { this.lookInside(0); this.playerRig.eyes = null; this.setNear(0.3); }
+  /** Before the player is posed: tells the body where the eyes look. */
+  private aimEyes(dt: number) {
+    if (this.cameraMode !== 'eyes') { if (this.playerRig.eyes) this.eyesOff(); return; }
+    const e = this.eyes, v = this.activeVehicle, dy = turnTo(this.eyeYaw, this.camYaw), dp = this.camPitch - this.eyePitch, k = 1 - Math.exp(-10 * dt);
+    this.eyeYaw = this.camYaw; this.eyePitch = this.camPitch;
+    e.swingX += ((Math.abs(dy) < 0.5 ? (dy / Math.max(dt, 1e-3)) * 0.011 : 0) - e.swingX) * k; e.swingY += ((dp / Math.max(dt, 1e-3)) * 0.008 - e.swingY) * k;
+    e.yaw = turnTo(v ? v.heading : this.playerRig.root.rotation.y, this.camYaw + this.kickY); e.pitch = this.camPitch - this.kickP; this.playerRig.eyes = e;
+  }
+  private coverTurn = 0;
+  /** Through the player's own eyes, on foot, in every car scene and behind the wheel. */
+  private updateEyes(dt: number) {
+    const v = this.activeVehicle, seq = this.vehicleEntry, rig = this.playerRig, cam = this.camera, c = this.cover, armed = this.pWeapon !== 'unarmed', g = armed ? GUNS[this.pWeapon as 'pistol'] : null, speed = Math.hypot(this.pvx, this.pvz);
+    if (!rig.eyes) this.aimEyes(dt);
+    this.setNear(0.06); this.camTrauma = Math.max(0, this.camTrauma - dt * 1.9);
+    if (v) {                                                       // the head turns with the car
+      const d = turnTo(this.eyeCar, v.heading); if (Math.abs(d) < 0.4) this.camYaw += d;
+      if (this.sinceLook > 1.2 && Math.abs(v.speed) > 2) { const k = 1 - Math.exp(-3 * dt); this.camYaw += turnTo(this.camYaw, v.heading) * k; this.camPitch += (0.06 - this.camPitch) * k; }
+      this.eyeCar = v.heading;
+    } else if (seq && this.sinceLook > 0.5 && seq.phase !== 'approach') {   // look at what the hands are doing
+      const car = seq.vehicle, t = seq.phase === 'enter' || seq.phase === 'exit' ? null : seq.victim ? seq.victim.joint('Head', _v2) : _v2.set(car.rig.driverSeat.position.x, 0, car.rig.driverSeat.position.z).applyAxisAngle(_up, car.heading).add(_v4.set(car.x, car.y + 1, car.z));
+      const e = rig.eye(_v4), yaw = t ? Math.atan2(t.x - e.x, t.z - e.z) : seq.phase === 'enter' ? car.heading : rig.root.rotation.y, pitch = t ? Math.atan2(e.y - t.y, Math.hypot(t.x - e.x, t.z - e.z)) : 0.12, k = 1 - Math.exp(-(seq.phase === 'enter' ? 5 : 7) * dt);
+      this.camYaw += turnTo(this.camYaw, yaw) * k; this.camPitch += (this.tilt(pitch * 0.85) - this.camPitch) * k; this.eyeCar = car.heading;
+    }
+    const aim = this.rightMouseDown && !seq && !v && g ? 1 : 0; this.aimK += (aim - this.aimK) * (1 - Math.exp(-14 * dt));
+    const fov = v ? 62 + Math.min(10, Math.abs(v.speed) * 0.16) : THREE.MathUtils.lerp(68 + (speed > 6 ? 5 : 0), g ? g.fov + 9 : 60, this.aimK);
+    if (Math.abs(cam.fov - fov) > 0.03) { cam.fov += (fov - cam.fov) * (1 - Math.exp(-(aim ? 15 : 8) * dt)); cam.updateProjectionMatrix(); }
+    const p = rig.eye(_eye), shake = this.camTrauma * this.camTrauma * 0.05;
+    if (!v) {
+      if (c?.low && this.peekK < 0.6) p.y = Math.max(p.y, Math.min(p.y + 0.4, this.py + c.top + 0.16));
+      p.y = Math.max(p.y, groundHeightAt(p.x, p.z, this.py) + 0.22, this.py < WATER_LEVEL ? WATER_LEVEL + 0.14 : -99);
+      if (!seq && !c) { const k = clearFraction(this.px, p.y, this.pz, p.x + (p.x - this.px) * 0.8, p.y, p.z + (p.z - this.pz) * 0.8); if (k < 1) { const s = Math.max(0, k * 1.8 - 0.35); p.x = this.px + (p.x - this.px) * Math.min(1, s); p.z = this.pz + (p.z - this.pz) * Math.min(1, s); } }
+    }
+    const rx = -Math.cos(this.camYaw), rz = Math.sin(this.camYaw), side = v ? 0 : (this.pvx * rx + this.pvz * rz) * 0.0035, lean = c && this.peek === 'corner' ? Math.sign(this.peekStep.x * rx + this.peekStep.z * rz) * 0.1 * this.peekK : 0;
+    this.eyeRoll += ((v ? Math.max(-0.05, Math.min(0.05, v.steerAngle * Math.min(1, Math.abs(v.speed) / 20) * 0.09)) : lean + side) - this.eyeRoll) * (1 - Math.exp(-7 * dt));
+    // back against a tall wall: nobody stares into the bricks, the head turns along the wall to the open side until he leans out
+    let glance = 0;
+    if (c && !c.low && !v) { const wall = Math.atan2(-c.nx, -c.nz), rel = turnTo(wall, this.camYaw), way = c.corner || c.side, open = Math.sign(turnTo(wall, Math.atan2(c.tx * way, c.tz * way))) || 1, to = open * 1.5 + rel * 0.25; if (Math.abs(rel) < 1.35) glance = (to - rel) * (1 - this.peekK); }
+    this.coverTurn += (glance - this.coverTurn) * (1 - Math.exp(-(this.peekK > 0.05 ? 16 : 6) * dt));
+    cam.position.set(p.x + (Math.random() - 0.5) * shake, p.y + (Math.random() - 0.5) * shake, p.z);
+    _eyeQ.setFromEuler(_eyeE.set(-(this.camPitch - this.kickP), (v ? turnTo(v.heading, this.camYaw) : this.camYaw + this.coverTurn) + this.kickY + Math.PI, -this.eyeRoll, 'YXZ'));
+    if (v) cam.quaternion.copy(rig.root.getWorldQuaternion(_eyeQ2)).multiply(_eyeQ); else cam.quaternion.copy(_eyeQ);
+    this.camPos.copy(p); this.camLook.copy(p).add(cam.getWorldDirection(_v4).multiplyScalar(12)); this.camPivot.set(this.px, this.py + 1.5, this.pz); this.footTime = 1;
   }
 
   /** Behind the shoulder. The direction is exactly where the mouse or thumb points, without any lag; only the position is softened. */
@@ -4397,9 +4463,6 @@ export class Gta7GameEngine {
     const focusZ = this.activeVehicle ? this.activeVehicle.z : this.pz;
     const district = getDistrictAt(focusX, focusZ);
 
-    const totalM = Math.floor(this.worldClockMinutes);
-    const hh = String(Math.floor(totalM / 60) % 24).padStart(2, '0');
-    const mm = String(totalM % 60).padStart(2, '0');
 
     let interactPrompt: string | null = null;
     if (!this.activeVehicle && !this.vehicleEntry) {
@@ -4483,7 +4546,7 @@ export class Gta7GameEngine {
     this.onHudUpdate({
       gameState: this.gameState,
       timeOfDay: this.timeOfDay,
-      clockText: `${hh}:${mm}`,
+      clockText: this.clock(),
       district: district.name,
       health: Math.round(this.pHealth),
       maxHealth: this.pMaxHealth,
@@ -4548,6 +4611,7 @@ export class Gta7GameEngine {
   }
 
   public dispose() {
+    this.cockpit.dispose();
     this.disposed = true;
     disposeEnvironments();
     cancelAnimationFrame(this.frameId);

@@ -95,7 +95,7 @@ export interface HumanoidRig {
   contactShadow: THREE.Mesh;
   setMotionContext: (ctx: HumanoidMotionContext) => void;
   applyPose: (pose: HumanoidPose, dt: number) => void;
-  setSeatedPose: (steerAngle?: number) => void;
+  setSeatedPose: (steerAngle?: number, driver?: boolean, bar?: readonly [number, number]) => void;
   setWeapon: (weapon: WeaponId) => void;
   triggerMuzzleFlash: () => void;
   triggerHitFlinch: (pitchKick?: number, yawKick?: number) => void;

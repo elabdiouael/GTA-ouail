@@ -35,6 +35,8 @@ export interface VehicleRig {
   doorHandle: () => [number, number, number] | null;
   /** all parts, or the two-mesh version for cars down the road; and whether it still throws a shadow */
   setDetail: (near: boolean, shadow: boolean) => void;
+  /** clears the view for a driver looking out: see-through windows, no stand-in dashboard, dark lining */
+  setInside: (on: boolean) => void;
   dispose: () => void;
 }
 interface VehicleTextureBag { contactShadowMap: THREE.Texture }
@@ -191,6 +193,46 @@ function sharedKit() {
   const beam = new THREE.MeshBasicMaterial({ color: 0xfff3d6, transparent: true, opacity: 0.05, depthWrite: false, blending: THREE.AdditiveBlending, map: beamTexture(), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   const cone = new THREE.PlaneGeometry(5.6, 15); cone.rotateX(-Math.PI / 2); cone.rotateY(Math.PI); cone.translate(0, 0, 7.6);
   return (shared = { solid, glass, beam, cone, plane: new THREE.PlaneGeometry(1, 1) });
+}
+/** Materials of the one car that is seen from inside. */
+let insideShared: { glass: THREE.Material; solid: THREE.MeshStandardMaterial; box: THREE.Box3; cab: { value: THREE.Vector4 }; tall: { value: number }; edge: { value: THREE.Vector4 }; inv: { value: THREE.Matrix4 }; paint: (from: THREE.MeshPhysicalMaterial) => THREE.Material } | null = null;
+function insideKit() {
+  if (insideShared) return insideShared;
+  const { solid: base } = sharedKit(), box = new THREE.Box3(), lining = new THREE.MeshPhysicalMaterial({ name: 'vehicle_inside', side: THREE.DoubleSide });
+  const solid = base.clone(); solid.envMapIntensity = 0.5;
+  solid.onBeforeCompile = (s, r) => {
+    base.onBeforeCompile(s, r); s.uniforms.uLo = { value: box.min }; s.uniforms.uHi = { value: box.max };
+    s.vertexShader = s.vertexShader.replace('varying vec2 vSurf;', 'varying vec2 vSurf; varying vec3 vIn;').replace('vSurf = surf;', 'vSurf = surf; vIn = position;');
+    s.fragmentShader = s.fragmentShader.replace('varying vec2 vSurf;', 'varying vec2 vSurf; varying vec3 vIn; uniform vec3 uLo, uHi;').replace('#include <map_fragment>', 'if (all(greaterThan(vIn, uLo)) && all(lessThan(vIn, uHi))) discard;\n#include <map_fragment>');
+  };
+  solid.customProgramCacheKey = () => 'vehicle_solid_inside_v1';
+  // the painted shell runs on through the cabin: cut it out there, and dress what is left overhead and around in dark cloth
+  const cab = { value: new THREE.Vector4() }, tall = { value: 0 }, edge = { value: new THREE.Vector4() }, inv = { value: new THREE.Matrix4() };
+  lining.onBeforeCompile = (s) => {
+    s.uniforms.uCab = cab; s.uniforms.uTall = tall; s.uniforms.uEdge = edge; s.uniforms.uInv = inv;
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vIn; uniform mat4 uInv;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvIn = (uInv * modelMatrix * vec4(position, 1.0)).xyz;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vIn; uniform vec4 uCab, uEdge; uniform float uTall;').replace('#include <map_fragment>', `float hi = vIn.y - uCab.y, ahead = vIn.z - uCab.z; bool lined = !gl_FrontFacing || uTall > 0.5 || (abs(vIn.x) < uCab.x && hi > uCab.w) || (abs(vIn.x) < uCab.x + 0.02 && ahead > -1.2 && ahead < 0.98);
+      if (abs(vIn.x) < uCab.x - (hi > 0.2 ? 0.075 : 0.13) && hi > -0.35 && hi < uCab.w && ahead > -1.0 && ahead < 1.02) discard;
+      if (uTall > 0.5 && hi > uCab.w && hi < 1.28 && ahead > -0.75 && (abs(vIn.x) < uCab.x - 0.13 || ahead < 0.55)) discard;
+      // the pillars beside the windscreen, from its edge (low y, z, high y, z) no wider than a hand
+      if (vIn.y > uEdge.x && vIn.y < uEdge.z && abs(vIn.x) < uCab.x - (uTall > 0.5 ? -0.05 : 0.015) && hi > uTall * 0.4) { float rear = mix(uEdge.y, uEdge.w, (vIn.y - uEdge.x) / (uEdge.z - uEdge.x)) - vIn.z; if (rear > 0.075 && rear < 0.7) discard; }`)
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nif (lined) { diffuseColor.rgb = vec3(0.10, 0.098, 0.095); roughnessFactor = 0.95; metalnessFactor = 0.0; }')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nif (lined) { material.clearcoat = 0.0; material.specularColor *= 0.08; }');
+  };
+  lining.customProgramCacheKey = () => 'vehicle_inside_v9';
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0x9fb2b8, roughness: 0.03, transparent: true, opacity: 0.07, envMapIntensity: 0.6, side: THREE.DoubleSide, depthWrite: false, name: 'vehicle_glass_inside' });
+  return (insideShared = { glass, solid, box, cab, tall, edge, inv, paint: (f) => { lining.color.copy(f.color); lining.metalness = f.metalness; lining.roughness = f.roughness; lining.ior = f.ior; lining.clearcoat = f.clearcoat; lining.clearcoatRoughness = f.clearcoatRoughness; lining.envMapIntensity = f.envMapIntensity; return lining; } });
+}
+/** Side edge of the windscreen in a car: (low y, z, high y, z), all zero if there is none. */
+function windscreenEdge(body: THREE.Object3D, glass: THREE.Material, seat: number, out: THREE.Vector4) {
+  out.set(0, 0, 0, 0); const inv = body.matrixWorld.clone().invert(), M = new THREE.Matrix4(), N = new THREE.Matrix3(), p = new THREE.Vector3(), n = new THREE.Vector3(), pts: [number, number, number][] = [];
+  body.traverse((o) => {
+    const m = o as THREE.Mesh; if (!m.isMesh || m.material !== glass) return; const P = m.geometry.getAttribute('position'), Q = m.geometry.getAttribute('normal'); if (!P || !Q) return; M.multiplyMatrices(inv, m.matrixWorld); N.getNormalMatrix(M);
+    for (let i = 0; i < P.count; i++) { n.fromBufferAttribute(Q, i).applyMatrix3(N).normalize(); if (Math.abs(n.z) < 0.3) continue; p.fromBufferAttribute(P, i).applyMatrix4(M); if (p.z > seat) pts.push([Math.abs(p.x), p.y, p.z]); }
+  });
+  if (pts.length < 6) return; let lo = Infinity, hi = -Infinity; for (const q of pts) { lo = Math.min(lo, q[1]); hi = Math.max(hi, q[1]); } if (hi - lo < 0.2) return;
+  const corner = (a: number, b: number) => pts.filter((q) => q[1] >= a && q[1] <= b).reduce((m, q) => (q[0] > m[0] ? q : m)), band = (hi - lo) * 0.3, L = corner(lo, lo + band), H = corner(hi - band, hi); if (H[1] - L[1] < 0.1) return;
+  const k = (H[2] - L[2]) / (H[1] - L[1]); out.set(lo + 0.02, L[2] + (lo + 0.02 - L[1]) * k, hi - 0.02, H[2] + (hi - 0.02 - H[1]) * k);
 }
 /** Headlight pools only show in the dark. */
 export const setHeadlightBeams = (k: number) => { sharedKit().beam.opacity = 0.36 * k; sharedKit().beam.visible = k > 0.05; };
@@ -399,12 +441,25 @@ export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures
     if (!grip) { const b = new THREE.Box3(); for (const m of door.children) { const g = (m as THREE.Mesh).geometry; g.computeBoundingBox(); b.union(g.boundingBox!); } grip = new THREE.Vector3(0.01, b.max.y - 0.13, b.min.z + 0.14); }
     const p = grip.clone().applyAxisAngle(door.up, door.rotation.y).add(door.position); return [p.x, p.y, p.z];
   };
-  let nearParts: THREE.Object3D[] = [], farPart: THREE.Object3D | undefined, paintMesh: THREE.Mesh | undefined, detail = true, shadows = true;
+  const heliBody: THREE.Object3D[] = []; let inside = false; let nearParts: THREE.Object3D[] = [], farPart: THREE.Object3D | undefined, paintMesh: THREE.Mesh | undefined, detail = true, shadows = true;
   const rig: VehicleRig = {
     setDetail: (d, sh) => {
       if (d === detail && sh === shadows && farPart?.visible === !d) return; detail = d; shadows = sh;
       if (!farPart || !nearParts.length) return; farPart.visible = !d; for (const o of nearParts) o.visible = d;
       farPart.castShadow = castShadow && sh; if (paintMesh) paintMesh.castShadow = castShadow && sh;
+    },
+    setInside: (on) => {
+      const k = insideKit(); if (on === inside) return; inside = on;
+      if (heli) { for (const o of heliBody) o.visible = !on; return; }   // seen from the seat: only the rotor overhead and the cockpit's own frame
+      bodyGroup.traverse((o) => {
+        const m = o as THREE.Mesh; if (!m.isMesh || Array.isArray(m.material)) return;
+        if (!on) { if (m.userData.outside) { m.material = m.userData.outside; delete m.userData.outside; m.onBeforeRender = () => {}; } if (m.userData.away) { m.visible = true; delete m.userData.away; } return; }
+        if (brand === 'ferrari' && m.visible && /^(trim|plastic|metal|leather|interior|carpet|carbon|steering|chrome|yellow|blue)/.test(m.name || m.parent!.name)) { m.visible = false; m.userData.away = true; return; }
+        const to = m.material === kit.glass || m.material.name === 'Glass_Gray' ? k.glass : m.material === kit.solid ? k.solid : m.material === paintMat ? k.paint(paintMat) : null; if (to) { m.userData.outside = m.material; m.material = to; m.onBeforeRender = () => { k.inv.value.copy(bodyGroup.matrixWorld).invert(); }; }   // where the car is in this very frame
+      });
+      if (on) windscreenEdge(bodyGroup, k.glass, spec.seat[2], k.edge.value);
+      k.cab.value.set(spec.halfW, spec.seat[1], spec.seat[2], spec.kind === 'hypercar' ? 0.72 : 0.56); k.tall.value = spec.kind === 'bus' || spec.kind === 'truck' || spec.kind === 'van' ? 1 : 0;
+      k.box.min.set(-spec.halfW, spec.seat[1] - 0.12, spec.seat[2] + 0.16); k.box.max.set(spec.halfW, spec.seat[1] + 0.64, spec.seat[2] + 0.86);
     },
     root, bodyGroup, driverSeat, passengerSeat, wheels, frontSteerPivots, paintMat, headlightBeams, contactShadow, setDoorOpen, doorHandle,
     headlightMat: handle(0), brakeLightMat: handle(1), reverseLightMat: handle(2), blinkerLeftMat: handle(3), blinkerRightMat: handle(4),
@@ -416,7 +471,7 @@ export function createVehicleRig(brand: VehicleBrand, colorHex: number, textures
     const std = (color: number, metalness: number, roughness: number, emissive = 0, e = 1) => new THREE.MeshStandardMaterial({ color, metalness, roughness, emissive, emissiveIntensity: e });
     const red = police ? std(0x991b1b, 0, 0.12, 0xef4444, 0.3) : undefined, blue = police ? std(0x1e3a8a, 0, 0.12, 0x3b82f6, 0.3) : undefined, head = std(0xf8fafc, 0, 0.1, 0xeef6ff, 2.1);
     const h = buildSculptedHelicopter(paintMat, kit.glass, std(0x131720, 0.36, 0.42), std(0xd8dee9, 0.92, 0.15), head, red, blue, police, castShadow);
-    bodyGroup.add(h.heliGroup); mainRotor = h.mainRotor; tailRotor = h.tailRotor;
+    bodyGroup.add(h.heliGroup); heliBody.push(...h.heliGroup.children.filter((o) => o !== h.mainRotor)); mainRotor = h.mainRotor; tailRotor = h.tailRotor;
     return { ...rig, mainRotor, tailRotor, headlightMat: head, sirenRedMat: red, sirenBlueMat: blue };
   }
 
